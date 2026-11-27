@@ -1,3 +1,4 @@
+
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -537,12 +538,17 @@ app.post("/api/orders", (req, res) => {
     const orderId = result.lastInsertRowid;
 
     const insertLine = db.prepare(`
-      INSERT INTO order_lines (order_id,sku_id,ordered_qty)
-VALUES (?,?,?)
+      INSERT INTO order_lines
+        (order_id,sku_id,ordered_qty)
+      VALUES (?,?,?)
     `);
 
     for (const line of lines) {
-      insertLine.run(orderId, line.sku_id, line.quantity);
+      insertLine.run(
+        orderId,
+        line.sku_id,
+        Number(line.quantity)
+      );
     }
 
     return orderId;
@@ -552,12 +558,16 @@ VALUES (?,?,?)
 
   res.status(201).json({
     message: "Order created successfully",
-    order_id: orderId
+    order: db.prepare(
+      "SELECT * FROM orders WHERE id=?"
+    ).get(orderId)
   });
 });
 
 
-// Update order status (manual status changes only)
+// ======================================================
+// PHASE 1: ORDER STATUS UPDATE
+// ======================================================
 
 app.put("/api/orders/:id/status", (req, res) => {
   const status = clean(req.body.status).toUpperCase();
@@ -678,17 +688,15 @@ app.post("/api/orders/:id/release", asyncRoute((req, res) => {
           WHERE id = ?
         `).run(allocateQty, inventory.id);
 
-
         const allocationResult = db.prepare(`
-  INSERT INTO allocations
-    (order_line_id, inventory_id, allocated_qty, picked_qty, status)
-  VALUES (?, ?, ?, 0, 'ALLOCATED')
-`).run(
+          INSERT INTO allocations
+            (order_line_id, inventory_id, allocated_qty, picked_qty, status)
+          VALUES (?, ?, ?, 0, 'ALLOCATED')
+        `).run(
           line.order_line_id,
           inventory.id,
           allocateQty
         );
-
 
         db.prepare(`
           INSERT INTO inventory_transactions
@@ -805,6 +813,7 @@ app.get("/api/orders/:id/allocations", (req, res) => {
 // ======================================================
 
 // Create a picking wave
+
 app.post("/api/waves", asyncRoute((req, res) => {
   const warehouseId = Number(req.body.warehouse_id);
 
@@ -857,6 +866,7 @@ app.post("/api/waves", asyncRoute((req, res) => {
 
 
 // Get all picking waves
+
 app.get("/api/waves", asyncRoute((req, res) => {
   const waves = db.prepare(`
     SELECT
@@ -887,6 +897,7 @@ app.get("/api/waves", asyncRoute((req, res) => {
 
 
 // Get one wave with its orders and picking tasks
+
 app.get("/api/waves/:id", asyncRoute((req, res) => {
   const waveId = Number(req.params.id);
 
@@ -955,6 +966,7 @@ app.get("/api/waves/:id", asyncRoute((req, res) => {
 
 
 // Add a released order to a wave
+
 app.post("/api/waves/:id/orders", asyncRoute((req, res) => {
   const waveId = Number(req.params.id);
   const orderId = Number(req.body.order_id);
@@ -1061,7 +1073,12 @@ app.post("/api/waves/:id/orders", asyncRoute((req, res) => {
 }));
 
 
+// ======================================================
+// PHASE 2: GENERATE PICKING TASKS
+// ======================================================
+
 // Generate one picking task for each active allocation in the wave
+
 app.post("/api/waves/:id/generate-picks", asyncRoute((req, res) => {
   const waveId = Number(req.params.id);
 
@@ -1215,6 +1232,7 @@ app.post("/api/waves/:id/generate-picks", asyncRoute((req, res) => {
 // ======================================================
 // PHASE 3: PICKING EXECUTION
 // ======================================================
+
 
 // ---------- Shared picking task query ----------
 
@@ -1488,19 +1506,18 @@ app.post(
       );
     }
 
-
     const completeTransaction = db.transaction(() => {
       // Decrease physical stock and reserved stock together.
       const inventoryResult = db.prepare(`
-    UPDATE inventory
-    SET
-      quantity = quantity - ?,
-      allocated_qty = allocated_qty - ?,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-      AND quantity >= ?
-      AND allocated_qty >= ?
-  `).run(
+        UPDATE inventory
+        SET
+          quantity = quantity - ?,
+          allocated_qty = allocated_qty - ?,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+          AND quantity >= ?
+          AND allocated_qty >= ?
+      `).run(
         pickedQty,
         pickedQty,
         task.inventory_id,
@@ -1517,12 +1534,12 @@ app.post(
 
       // Record the completed allocation.
       const allocationResult = db.prepare(`
-    UPDATE allocations
-    SET picked_qty = ?, status = 'PICKED'
-    WHERE id = ?
-      AND status = 'ALLOCATED'
-      AND picked_qty = 0
-  `).run(pickedQty, task.allocation_id);
+        UPDATE allocations
+        SET picked_qty = ?, status = 'PICKED'
+        WHERE id = ?
+          AND status = 'ALLOCATED'
+          AND picked_qty = 0
+      `).run(pickedQty, task.allocation_id);
 
       if (allocationResult.changes !== 1) {
         throw httpError(
@@ -1533,10 +1550,10 @@ app.post(
 
       // Mark the picking task completed.
       const taskResult = db.prepare(`
-    UPDATE pick_tasks
-    SET picked_qty = ?, status = 'COMPLETED'
-    WHERE id = ? AND status = 'ASSIGNED'
-  `).run(pickedQty, taskId);
+        UPDATE pick_tasks
+        SET picked_qty = ?, status = 'COMPLETED'
+        WHERE id = ? AND status = 'ASSIGNED'
+      `).run(pickedQty, taskId);
 
       if (taskResult.changes !== 1) {
         throw httpError(
@@ -1547,10 +1564,10 @@ app.post(
 
       // Record the inventory movement.
       db.prepare(`
-    INSERT INTO inventory_transactions
-      (inventory_id, transaction_type, quantity_change, reference, performed_by)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
+        INSERT INTO inventory_transactions
+          (inventory_id, transaction_type, quantity_change, reference, performed_by)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
         task.inventory_id,
         "PICK",
         -pickedQty,
@@ -1560,25 +1577,25 @@ app.post(
 
       // Update wave status when every task is complete.
       const remainingTasks = db.prepare(`
-    SELECT COUNT(*) AS count
-    FROM pick_tasks
-    WHERE wave_id = ? AND status != 'COMPLETED'
-  `).get(task.wave_id).count;
+        SELECT COUNT(*) AS count
+        FROM pick_tasks
+        WHERE wave_id = ? AND status != 'COMPLETED'
+      `).get(task.wave_id).count;
 
       if (remainingTasks === 0) {
         db.prepare(`
-      UPDATE waves
-      SET status = 'COMPLETED'
-      WHERE id = ?
-    `).run(task.wave_id);
+          UPDATE waves
+          SET status = 'COMPLETED'
+          WHERE id = ?
+        `).run(task.wave_id);
       }
 
       // Record picking activity.
       db.prepare(`
-    INSERT INTO activity_logs
-      (user_id, module, action, reference, details)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
+        INSERT INTO activity_logs
+          (user_id, module, action, reference, details)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
         req.user.id,
         "PICKING",
         "TASK_COMPLETED",
@@ -1666,41 +1683,812 @@ app.get("/api/picking/waves/:id/progress", (req, res) => {
 
 
 // ======================================================
-// PHASE 1: USERS
+// PHASE 4: PACKING AND SHIPPING
 // ======================================================
 
-app.get("/api/users", (_req, res) => {
-  const users = db.prepare(`
-    SELECT id,name,email,role,active,created_at
-    FROM users
-    ORDER BY id
+// ---------- Shared packing helpers ----------
+
+// Return picked and packed quantities for every order line.
+const getOrderPackingSummary = (orderId) => db.prepare(`
+  SELECT
+    ol.id AS order_line_id,
+    ol.order_id,
+    ol.ordered_qty,
+    s.id AS sku_id,
+    s.code AS sku_code,
+    s.description AS sku_description,
+    COALESCE((
+      SELECT SUM(a.picked_qty)
+      FROM allocations a
+      WHERE a.order_line_id = ol.id
+    ), 0) AS picked_qty,
+    COALESCE((
+      SELECT SUM(cl.packed_qty)
+      FROM carton_lines cl
+      JOIN cartons c ON c.id = cl.carton_id
+      WHERE c.order_id = ol.order_id
+        AND cl.order_line_id = ol.id
+    ), 0) AS packed_qty
+  FROM order_lines ol
+  JOIN skus s ON s.id = ol.sku_id
+  WHERE ol.order_id = ?
+  ORDER BY ol.id
+`).all(orderId);
+
+
+// Packing is allowed only after every allocation has a completed pick task
+// and the full ordered quantity has been picked.
+const assertOrderPickingComplete = (orderId) => {
+  const orderLines = getOrderPackingSummary(orderId);
+
+  if (orderLines.length === 0) {
+    throw httpError("Order has no order lines", 409);
+  }
+
+  const allocationCheck = db.prepare(`
+    SELECT
+      COUNT(*) AS total_allocations,
+      SUM(
+        CASE
+          WHEN a.status = 'PICKED'
+            AND a.picked_qty = a.allocated_qty
+            AND EXISTS (
+              SELECT 1
+              FROM pick_tasks pt
+              WHERE pt.allocation_id = a.id
+                AND pt.status = 'COMPLETED'
+                AND pt.picked_qty = a.picked_qty
+            )
+          THEN 1 ELSE 0
+        END
+      ) AS completed_allocations
+    FROM allocations a
+    JOIN order_lines ol ON ol.id = a.order_line_id
+    WHERE ol.order_id = ?
+  `).get(orderId);
+
+  if (
+    allocationCheck.total_allocations === 0 ||
+    allocationCheck.completed_allocations !== allocationCheck.total_allocations
+  ) {
+    throw httpError(
+      "All picking tasks must be completed before packing this order",
+      409
+    );
+  }
+
+  for (const line of orderLines) {
+    if (
+      Number(line.picked_qty) !== Number(line.ordered_qty) ||
+      Number(line.picked_qty) <= 0
+    ) {
+      throw httpError(
+        `Picking is incomplete for SKU ${line.sku_code}. Ordered: ${line.ordered_qty}, picked: ${line.picked_qty}`,
+        409
+      );
+    }
+  }
+
+  return orderLines;
+};
+
+
+// ---------- GET: Order Packing Summary ----------
+
+app.get("/api/orders/:id/packing-summary", asyncRoute((req, res) => {
+  const orderId = Number(req.params.id);
+
+  if (!positiveInt(orderId)) {
+    throw httpError("Invalid order ID");
+  }
+
+  const order = db.prepare(`
+    SELECT id, order_number, customer_name, status
+    FROM orders
+    WHERE id = ?
+  `).get(orderId);
+
+  if (!order) {
+    throw httpError("Order not found", 404);
+  }
+
+  const lines = getOrderPackingSummary(orderId);
+
+  res.json({
+    order,
+    lines,
+    totals: {
+      ordered_qty: lines.reduce((sum, line) => sum + Number(line.ordered_qty), 0),
+      picked_qty: lines.reduce((sum, line) => sum + Number(line.picked_qty), 0),
+      packed_qty: lines.reduce((sum, line) => sum + Number(line.packed_qty), 0)
+    }
+  });
+}));
+
+
+// ---------- POST: Create Carton for an Order ----------
+
+app.post("/api/orders/:id/cartons", asyncRoute((req, res) => {
+  const orderId = Number(req.params.id);
+
+  if (!positiveInt(orderId)) {
+    throw httpError("Invalid order ID");
+  }
+
+  const order = db.prepare(`
+    SELECT *
+    FROM orders
+    WHERE id = ?
+  `).get(orderId);
+
+  if (!order) {
+    throw httpError("Order not found", 404);
+  }
+
+  if (!["RELEASED", "PACKING"].includes(order.status)) {
+    throw httpError(
+      `Cartons cannot be created for an order with status ${order.status}`,
+      409
+    );
+  }
+
+  assertOrderPickingComplete(orderId);
+
+  const existingShipment = db.prepare(`
+    SELECT id
+    FROM shipments
+    WHERE order_id = ?
+  `).get(orderId);
+
+  if (existingShipment) {
+    throw httpError("A shipment has already been created for this order", 409);
+  }
+
+  const cartonNumber =
+    clean(req.body.carton_number) || `CARTON-${Date.now()}`;
+
+  const result = db.transaction(() => {
+    const insertResult = db.prepare(`
+      INSERT INTO cartons (carton_number, order_id, status)
+      VALUES (?, ?, 'OPEN')
+    `).run(cartonNumber, orderId);
+
+    db.prepare(`
+      UPDATE orders
+      SET status = 'PACKING'
+      WHERE id = ?
+    `).run(orderId);
+
+    db.prepare(`
+      INSERT INTO activity_logs
+        (user_id, module, action, reference, details)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      req.user.id,
+      "PACKING",
+      "CARTON_CREATED",
+      cartonNumber,
+      `Carton created for order ${order.order_number}`
+    );
+
+    return db.prepare(`
+      SELECT *
+      FROM cartons
+      WHERE id = ?
+    `).get(insertResult.lastInsertRowid);
+  })();
+
+  res.status(201).json({
+    message: "Carton created successfully",
+    carton: result
+  });
+}));
+
+
+// ---------- GET: List Cartons for an Order ----------
+
+app.get("/api/orders/:id/cartons", asyncRoute((req, res) => {
+  const orderId = Number(req.params.id);
+
+  if (!positiveInt(orderId)) {
+    throw httpError("Invalid order ID");
+  }
+
+  const order = db.prepare(`
+    SELECT id, order_number, status
+    FROM orders
+    WHERE id = ?
+  `).get(orderId);
+
+  if (!order) {
+    throw httpError("Order not found", 404);
+  }
+
+  const cartons = db.prepare(`
+    SELECT
+      c.*,
+      COUNT(cl.id) AS line_count,
+      COALESCE(SUM(cl.packed_qty), 0) AS packed_units
+    FROM cartons c
+    LEFT JOIN carton_lines cl ON cl.carton_id = c.id
+    WHERE c.order_id = ?
+    GROUP BY c.id
+    ORDER BY c.id
+  `).all(orderId);
+
+  res.json({
+    order,
+    count: cartons.length,
+    cartons
+  });
+}));
+
+
+// ---------- GET: Carton Details ----------
+
+app.get("/api/cartons/:id", asyncRoute((req, res) => {
+  const cartonId = Number(req.params.id);
+
+  if (!positiveInt(cartonId)) {
+    throw httpError("Invalid carton ID");
+  }
+
+  const carton = db.prepare(`
+    SELECT
+      c.*,
+      o.order_number,
+      o.customer_name
+    FROM cartons c
+    JOIN orders o ON o.id = c.order_id
+    WHERE c.id = ?
+  `).get(cartonId);
+
+  if (!carton) {
+    throw httpError("Carton not found", 404);
+  }
+
+  const lines = db.prepare(`
+    SELECT
+      cl.id AS carton_line_id,
+      cl.order_line_id,
+      cl.packed_qty,
+      ol.ordered_qty,
+      s.code AS sku_code,
+      s.description AS sku_description
+    FROM carton_lines cl
+    JOIN order_lines ol ON ol.id = cl.order_line_id
+    JOIN skus s ON s.id = ol.sku_id
+    WHERE cl.carton_id = ?
+    ORDER BY cl.id
+  `).all(cartonId);
+
+  res.json({
+    carton,
+    lines
+  });
+}));
+
+
+// ---------- POST: Add Items to a Carton ----------
+
+app.post("/api/cartons/:id/lines", asyncRoute((req, res) => {
+  const cartonId = Number(req.params.id);
+  const orderLineId = Number(req.body.order_line_id);
+  const packedQty = Number(req.body.packed_qty);
+
+  if (!positiveInt(cartonId)) {
+    throw httpError("Invalid carton ID");
+  }
+
+  if (!positiveInt(orderLineId)) {
+    throw httpError("A valid order_line_id is required");
+  }
+
+  if (!Number.isInteger(packedQty) || packedQty <= 0) {
+    throw httpError("packed_qty must be a positive integer");
+  }
+
+  const carton = db.prepare(`
+    SELECT *
+    FROM cartons
+    WHERE id = ?
+  `).get(cartonId);
+
+  if (!carton) {
+    throw httpError("Carton not found", 404);
+  }
+
+  if (carton.status !== "OPEN") {
+    throw httpError("Items can only be added to OPEN cartons", 409);
+  }
+
+  const order = db.prepare(`
+    SELECT *
+    FROM orders
+    WHERE id = ?
+  `).get(carton.order_id);
+
+  if (!order || order.status !== "PACKING") {
+    throw httpError("Order is not in PACKING status", 409);
+  }
+
+  assertOrderPickingComplete(order.id);
+
+  const line = db.prepare(`
+    SELECT
+      ol.id AS order_line_id,
+      ol.order_id,
+      ol.ordered_qty,
+      s.code AS sku_code
+    FROM order_lines ol
+    JOIN skus s ON s.id = ol.sku_id
+    WHERE ol.id = ?
+      AND ol.order_id = ?
+  `).get(orderLineId, order.id);
+
+  if (!line) {
+    throw httpError("Order line does not belong to this carton order", 404);
+  }
+
+  const quantities = getOrderPackingSummary(order.id)
+    .find((item) => Number(item.order_line_id) === orderLineId);
+
+  const remainingQty =
+    Number(quantities.picked_qty) - Number(quantities.packed_qty);
+
+  if (packedQty > remainingQty) {
+    throw httpError(
+      `Packed quantity exceeds picked quantity for ${line.sku_code}. Picked: ${quantities.picked_qty}, already packed: ${quantities.packed_qty}, remaining: ${remainingQty}`,
+      409
+    );
+  }
+
+  const result = db.transaction(() => {
+    const insertResult = db.prepare(`
+      INSERT INTO carton_lines (carton_id, order_line_id, packed_qty)
+      VALUES (?, ?, ?)
+    `).run(cartonId, orderLineId, packedQty);
+
+    db.prepare(`
+      INSERT INTO activity_logs
+        (user_id, module, action, reference, details)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      req.user.id,
+      "PACKING",
+      "ITEMS_PACKED",
+      carton.carton_number,
+      `Packed ${packedQty} unit(s) of ${line.sku_code} for order ${order.order_number}`
+    );
+
+    return db.prepare(`
+      SELECT *
+      FROM carton_lines
+      WHERE id = ?
+    `).get(insertResult.lastInsertRowid);
+  })();
+
+  res.status(201).json({
+    message: "Items added to carton successfully",
+    carton_line: result,
+    remaining_to_pack: remainingQty - packedQty
+  });
+}));
+
+
+// ---------- POST: Close Carton ----------
+
+app.post("/api/cartons/:id/close", asyncRoute((req, res) => {
+  const cartonId = Number(req.params.id);
+
+  if (!positiveInt(cartonId)) {
+    throw httpError("Invalid carton ID");
+  }
+
+  const carton = db.prepare(`
+    SELECT *
+    FROM cartons
+    WHERE id = ?
+  `).get(cartonId);
+
+  if (!carton) {
+    throw httpError("Carton not found", 404);
+  }
+
+  if (carton.status !== "OPEN") {
+    throw httpError("Only OPEN cartons can be closed", 409);
+  }
+
+  const lineCount = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM carton_lines
+    WHERE carton_id = ?
+  `).get(cartonId).count;
+
+  if (lineCount === 0) {
+    throw httpError("Cannot close an empty carton", 409);
+  }
+
+  const result = db.transaction(() => {
+    db.prepare(`
+      UPDATE cartons
+      SET status = 'CLOSED'
+      WHERE id = ? AND status = 'OPEN'
+    `).run(cartonId);
+
+    db.prepare(`
+      INSERT INTO activity_logs
+        (user_id, module, action, reference, details)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      req.user.id,
+      "PACKING",
+      "CARTON_CLOSED",
+      carton.carton_number,
+      `Carton closed for order ID ${carton.order_id}`
+    );
+
+    return db.prepare(`
+      SELECT *
+      FROM cartons
+      WHERE id = ?
+    `).get(cartonId);
+  })();
+
+  res.json({
+    message: "Carton closed successfully",
+    carton: result
+  });
+}));
+
+
+// ======================================================
+// PHASE 4: SHIPMENT MANAGEMENT
+// ======================================================
+
+
+// ---------- POST: Create Shipment for an Order ----------
+
+app.post("/api/orders/:id/shipments", asyncRoute((req, res) => {
+  const orderId = Number(req.params.id);
+
+  if (!positiveInt(orderId)) {
+    throw httpError("Invalid order ID");
+  }
+
+  const order = db.prepare(`
+    SELECT *
+    FROM orders
+    WHERE id = ?
+  `).get(orderId);
+
+  if (!order) {
+    throw httpError("Order not found", 404);
+  }
+
+  if (order.status !== "PACKING") {
+    throw httpError(
+      `Shipment cannot be created while order status is ${order.status}`,
+      409
+    );
+  }
+
+  const cartons = db.prepare(`
+    SELECT *
+    FROM cartons
+    WHERE order_id = ?
+  `).all(orderId);
+
+  if (cartons.length === 0) {
+    throw httpError("Create at least one carton before creating a shipment", 409);
+  }
+
+  const openCartons = cartons.filter((carton) => carton.status !== "CLOSED");
+
+  if (openCartons.length > 0) {
+    throw httpError("All cartons must be closed before creating a shipment", 409);
+  }
+
+  const packingLines = getOrderPackingSummary(orderId);
+
+  for (const line of packingLines) {
+    if (
+      Number(line.picked_qty) !== Number(line.ordered_qty) ||
+      Number(line.packed_qty) !== Number(line.picked_qty)
+    ) {
+      throw httpError(
+        `Packing is incomplete for SKU ${line.sku_code}. Ordered: ${line.ordered_qty}, picked: ${line.picked_qty}, packed: ${line.packed_qty}`,
+        409
+      );
+    }
+  }
+
+  const existingShipment = db.prepare(`
+    SELECT id
+    FROM shipments
+    WHERE order_id = ?
+  `).get(orderId);
+
+  if (existingShipment) {
+    throw httpError("Shipment already exists for this order", 409);
+  }
+
+  const shipmentNumber =
+    clean(req.body.shipment_number) || `SHIP-${Date.now()}`;
+
+  const carrier = clean(req.body.carrier) || "";
+  const trackingNumber = clean(req.body.tracking_number) || "";
+
+  const shipment = db.transaction(() => {
+    const insertResult = db.prepare(`
+      INSERT INTO shipments (
+        shipment_number,
+        order_id,
+        carrier,
+        tracking_number,
+        status
+      )
+      VALUES (?, ?, ?, ?, 'READY')
+    `).run(
+      shipmentNumber,
+      orderId,
+      carrier,
+      trackingNumber
+    );
+
+    db.prepare(`
+      UPDATE orders
+      SET status = 'PACKED'
+      WHERE id = ?
+    `).run(orderId);
+
+    db.prepare(`
+      INSERT INTO activity_logs
+        (user_id, module, action, reference, details)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      req.user.id,
+      "SHIPPING",
+      "SHIPMENT_CREATED",
+      shipmentNumber,
+      `Shipment created for order ${order.order_number}`
+    );
+
+    return db.prepare(`
+      SELECT *
+      FROM shipments
+      WHERE id = ?
+    `).get(insertResult.lastInsertRowid);
+  })();
+
+  res.status(201).json({
+    message: "Shipment created successfully",
+    shipment
+  });
+}));
+
+
+// ---------- GET: List All Shipments ----------
+
+app.get("/api/shipments", asyncRoute((req, res) => {
+  const shipments = db.prepare(`
+    SELECT
+      sh.*,
+      o.order_number,
+      o.customer_name,
+      o.status AS order_status,
+      COUNT(DISTINCT c.id) AS carton_count,
+      COALESCE(SUM(cl.packed_qty), 0) AS packed_units
+    FROM shipments sh
+    JOIN orders o ON o.id = sh.order_id
+    LEFT JOIN cartons c ON c.order_id = o.id
+    LEFT JOIN carton_lines cl ON cl.carton_id = c.id
+    GROUP BY sh.id
+    ORDER BY sh.id DESC
   `).all();
 
-  res.json(users);
-});
+  res.json({
+    count: shipments.length,
+    shipments
+  });
+}));
+
+
+// ---------- GET: Shipment Details ----------
+
+app.get("/api/shipments/:id", asyncRoute((req, res) => {
+  const shipmentId = Number(req.params.id);
+
+  if (!positiveInt(shipmentId)) {
+    throw httpError("Invalid shipment ID");
+  }
+
+  const shipment = db.prepare(`
+    SELECT
+      sh.*,
+      o.order_number,
+      o.customer_name,
+      o.status AS order_status
+    FROM shipments sh
+    JOIN orders o ON o.id = sh.order_id
+    WHERE sh.id = ?
+  `).get(shipmentId);
+
+  if (!shipment) {
+    throw httpError("Shipment not found", 404);
+  }
+
+  const cartons = db.prepare(`
+    SELECT
+      c.*,
+      COUNT(cl.id) AS line_count,
+      COALESCE(SUM(cl.packed_qty), 0) AS packed_units
+    FROM cartons c
+    LEFT JOIN carton_lines cl ON cl.carton_id = c.id
+    WHERE c.order_id = ?
+    GROUP BY c.id
+    ORDER BY c.id
+  `).all(shipment.order_id);
+
+  const lines = db.prepare(`
+    SELECT
+      cl.id AS carton_line_id,
+      c.carton_number,
+      cl.order_line_id,
+      cl.packed_qty,
+      s.code AS sku_code,
+      s.description AS sku_description
+    FROM carton_lines cl
+    JOIN cartons c ON c.id = cl.carton_id
+    JOIN order_lines ol ON ol.id = cl.order_line_id
+    JOIN skus s ON s.id = ol.sku_id
+    WHERE c.order_id = ?
+    ORDER BY c.id, cl.id
+  `).all(shipment.order_id);
+
+  res.json({
+    shipment,
+    cartons,
+    packed_items: lines
+  });
+}));
+
+
+// ---------- POST: Dispatch Shipment ----------
+
+app.post("/api/shipments/:id/dispatch", asyncRoute((req, res) => {
+  const shipmentId = Number(req.params.id);
+
+  if (!positiveInt(shipmentId)) {
+    throw httpError("Invalid shipment ID");
+  }
+
+  const shipment = db.prepare(`
+    SELECT
+      sh.*,
+      o.order_number,
+      o.status AS order_status
+    FROM shipments sh
+    JOIN orders o ON o.id = sh.order_id
+    WHERE sh.id = ?
+  `).get(shipmentId);
+
+  if (!shipment) {
+    throw httpError("Shipment not found", 404);
+  }
+
+  if (shipment.status !== "READY") {
+    throw httpError(
+      `Only READY shipments can be dispatched. Current status: ${shipment.status}`,
+      409
+    );
+  }
+
+  if (shipment.order_status !== "PACKED") {
+    throw httpError(
+      `Order must be PACKED before dispatch. Current status: ${shipment.order_status}`,
+      409
+    );
+  }
+
+  const result = db.transaction(() => {
+    const updateShipment = db.prepare(`
+      UPDATE shipments
+      SET
+        status = 'SHIPPED',
+        shipped_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND status = 'READY'
+    `).run(shipmentId);
+
+    if (updateShipment.changes !== 1) {
+      throw httpError("Shipment could not be dispatched", 409);
+    }
+
+    db.prepare(`
+      UPDATE orders
+      SET status = 'SHIPPED'
+      WHERE id = ?
+    `).run(shipment.order_id);
+
+    // Phase 3 already deducted the picked stock from inventory.
+    // Therefore, do not deduct inventory again during dispatch.
+    // These records are audit records with quantity_change = 0.
+
+    const allocations = db.prepare(`
+      SELECT
+        a.inventory_id,
+        a.picked_qty
+      FROM allocations a
+      JOIN order_lines ol ON ol.id = a.order_line_id
+      WHERE ol.order_id = ?
+        AND a.picked_qty > 0
+    `).all(shipment.order_id);
+
+    const insertTransaction = db.prepare(`
+      INSERT INTO inventory_transactions (
+        inventory_id,
+        transaction_type,
+        quantity_change,
+        reference,
+        performed_by
+      )
+      VALUES (?, 'SHIPMENT_DISPATCH', 0, ?, ?)
+    `);
+
+    for (const allocation of allocations) {
+      insertTransaction.run(
+        allocation.inventory_id,
+        shipment.shipment_number,
+        req.user.id
+      );
+    }
+
+    db.prepare(`
+      INSERT INTO activity_logs
+        (user_id, module, action, reference, details)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      req.user.id,
+      "SHIPPING",
+      "SHIPMENT_DISPATCHED",
+      shipment.shipment_number,
+      `Shipment dispatched for order ${shipment.order_number}`
+    );
+
+    return db.prepare(`
+      SELECT *
+      FROM shipments
+      WHERE id = ?
+    `).get(shipmentId);
+  })();
+
+  res.json({
+    message: "Shipment dispatched successfully",
+    shipment: result,
+    order_status: "SHIPPED"
+  });
+}));
 
 
 // ======================================================
-// ERROR HANDLER
+// GLOBAL ERROR HANDLER
 // ======================================================
 
-app.use((err, _req, res, _next) => {
-  console.error(err);
+app.use((err, req, res, next) => {
+  console.error("API Error:", err);
 
-  if (err.statusCode) {
-    return res.status(err.statusCode).json({
-      message: err.message
-    });
+  if (res.headersSent) {
+    return next(err);
   }
 
-  if (String(err.code || "").startsWith("SQLITE_CONSTRAINT")) {
-    return res.status(409).json({
-      message: "A unique value or relationship constraint was violated"
-    });
-  }
+  const statusCode = err.statusCode || err.status || 500;
 
-  res.status(500).json({
-    message: "Internal server error"
+  res.status(statusCode).json({
+    error: statusCode === 500
+      ? "Internal server error"
+      : err.message,
+    ...(statusCode !== 500 && { message: err.message })
   });
 });
 
@@ -1709,8 +2497,8 @@ app.use((err, _req, res, _next) => {
 // START SERVER
 // ======================================================
 
-const port = Number(process.env.PORT || 5000);
+const PORT = process.env.PORT || 5000;
 
-app.listen(port, "0.0.0.0", () => {
-  console.log(`WMS API running on port ${port}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`WMS API running on port ${PORT}`);
 });
