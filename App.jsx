@@ -22,22 +22,32 @@ function Sidebar({ user, onLogout }) { const [open, setOpen] = useState(false); 
 function PageTitle({ title, sub, action }) { return <div className="page-title"><div><h1>{title}</h1><p>{sub}</p></div>{action}</div> }
 function Stat({ label, value, icon: Icon, accent }) { return <div className="stat-card"><div><span>{label}</span><strong>{moneyless(value)}</strong><small>Current system records</small></div><div className={`stat-icon ${accent || ""}`}><Icon size={21} /></div></div> }
 
+
 function Dashboard() {
   const [data, setData] = useState(null);
   const [orders, setOrders] = useState([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
-  const load = () =>
-    Promise.all([
-      api.get("/dashboard"),
-      api.get("/orders")
-    ])
-      .then(([a, b]) => {
-        setData(a.data);
-        setOrders(b.data.slice(0, 5));
-        setError("");
-      })
-      .catch(() => setError("Could not load dashboard data."));
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const [dashboardResponse, ordersResponse] = await Promise.all([
+        api.get("/dashboard"),
+        api.get("/orders")
+      ]);
+
+      setData(dashboardResponse.data);
+      setOrders(ordersResponse.data.slice(0, 5));
+    } catch (err) {
+      console.error("Dashboard refresh failed:", err);
+      setError("Could not refresh dashboard data. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     load();
@@ -49,8 +59,13 @@ function Dashboard() {
         title="Dashboard"
         sub="A live overview of your warehouse operations."
         action={
-          <button className="secondary" onClick={load}>
-            <RefreshCw size={16} /> Refresh
+          <button
+            className="secondary"
+            onClick={load}
+            disabled={loading}
+          >
+            <RefreshCw size={16} />
+            {loading ? "Refreshing..." : "Refresh"}
           </button>
         }
       />
