@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -8,6 +7,8 @@ import jwt from "jsonwebtoken";
 import db from "./database.js";
 import "./seed.js";
 import { requireAuth } from "./auth.js";
+import { registerPhase5Routes } from "./phase5.js";
+
 
 if (!process.env.JWT_SECRET) {
   console.error(
@@ -2472,6 +2473,15 @@ app.post("/api/shipments/:id/dispatch", asyncRoute((req, res) => {
 
 
 // ======================================================
+// PHASE 5: ADVANCED INVENTORY & WAREHOUSE OPERATIONS
+// Transfers, replenishment, cycle counts, stock adjustments, reports.
+// Registered AFTER login protection (requireAuth) and BEFORE the error handler.
+// ======================================================
+
+registerPhase5Routes(app, db);
+
+
+// ======================================================
 // GLOBAL ERROR HANDLER
 // ======================================================
 
@@ -2491,6 +2501,7 @@ app.use((err, req, res, next) => {
     ...(statusCode !== 500 && { message: err.message })
   });
 });
+
 
 
 // ======================================================
