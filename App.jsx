@@ -21,7 +21,106 @@ const nav = [["/", "Dashboard", LayoutDashboard], ["/warehouses", "Warehouses", 
 function Sidebar({ user, onLogout }) { const [open, setOpen] = useState(false); return <><button className="mobile-menu" onClick={() => setOpen(!open)}><Menu /></button><aside className={`sidebar ${open ? "show" : ""}`}><div className="logo"><div className="logo-icon">W</div><div><b>WMS SIMULATOR</b><small>WAREHOUSE OPERATIONS</small></div></div><div className="site-label">WORKSPACE</div><nav>{nav.map(([to, label, Icon]) => <NavLink onClick={() => setOpen(false)} end={to === "/"} key={to} to={to}><Icon size={18} />{label}</NavLink>)}</nav><div className="side-bottom"><div className="environment"><span className="green-dot" /> LOCAL ENVIRONMENT</div><button className="logout" onClick={onLogout}><LogOut size={17} /> Sign out</button><small className="muted">Signed in as {user.role}</small></div></aside></>; }
 function PageTitle({ title, sub, action }) { return <div className="page-title"><div><h1>{title}</h1><p>{sub}</p></div>{action}</div> }
 function Stat({ label, value, icon: Icon, accent }) { return <div className="stat-card"><div><span>{label}</span><strong>{moneyless(value)}</strong><small>Current system records</small></div><div className={`stat-icon ${accent || ""}`}><Icon size={21} /></div></div> }
-function Dashboard() { const [data, setData] = useState(null), [orders, setOrders] = useState([]), [error, setError] = useState(""); const load = () => Promise.all([api.get("/dashboard"), api.get("/orders")]).then(([a, b]) => { setData(a.data); setOrders(b.data.slice(0, 5)); }).catch(() => setError("Could not load dashboard data.")); useEffect(() => { load(); }, []); return <><PageTitle title="Dashboard" sub="A live overview of your warehouse operations." action={<button className="secondary" onClick={load}><RefreshCw size={16} /> Refresh</button>} />{error && <p className="error">{error}</p>}<div className="stats-grid">{data && <><Stat label="Active warehouses" value={data.warehouses} icon={Warehouse} /><Stat label="Active SKUs" value={data.skus} icon={Package} accent="purple" /><Stat label="Inventory units" value={data.inventoryUnits} icon={Boxes} accent="orange" /><Stat label="Available units" value={data.availableUnits} icon={Truck} accent="green" /><Stat label="Total orders" value={data.totalOrders} icon={ClipboardList} /><Stat label="Pending orders" value={data.pendingOrders} icon={ClipboardList} accent="orange" /></>}</div><div className="panel"><div className="panel-head"><div><h3>Recent customer orders</h3><p>Latest orders created in the system</p></div><NavLink className="text-link" to="/orders">View all orders →</NavLink></div><OrderTable rows={orders} /></div><div className="info-banner"><ShieldCheck /><div><b>Phase 1 environment</b><p>Master data, inventory visibility and order entry are enabled. Allocation, picking, packing and shipping will be added in later development phases.</p></div></div></>; }
+
+function Dashboard() {
+  const [data, setData] = useState(null);
+  const [orders, setOrders] = useState([]);
+  const [error, setError] = useState("");
+
+  const load = () =>
+    Promise.all([
+      api.get("/dashboard"),
+      api.get("/orders")
+    ])
+      .then(([a, b]) => {
+        setData(a.data);
+        setOrders(b.data.slice(0, 5));
+        setError("");
+      })
+      .catch(() => setError("Could not load dashboard data."));
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  return (
+    <>
+      <PageTitle
+        title="Dashboard"
+        sub="A live overview of your warehouse operations."
+        action={
+          <button className="secondary" onClick={load}>
+            <RefreshCw size={16} /> Refresh
+          </button>
+        }
+      />
+
+      {error && <p className="error">{error}</p>}
+
+      <div className="stats-grid">
+        {data && (
+          <>
+            <Stat
+              label="Active warehouses"
+              value={data.warehouses}
+              icon={Warehouse}
+            />
+
+            <Stat
+              label="Active SKUs"
+              value={data.skus}
+              icon={Package}
+              accent="purple"
+            />
+
+            <Stat
+              label="Inventory units"
+              value={data.inventoryUnits}
+              icon={Boxes}
+              accent="orange"
+            />
+
+            <Stat
+              label="Available units"
+              value={data.availableUnits}
+              icon={Truck}
+              accent="green"
+            />
+
+            <Stat
+              label="Total orders"
+              value={data.totalOrders}
+              icon={ClipboardList}
+            />
+
+            <Stat
+              label="Pending orders"
+              value={data.pendingOrders}
+              icon={ClipboardList}
+              accent="orange"
+            />
+          </>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-head">
+          <div>
+            <h3>Recent customer orders</h3>
+            <p>Latest orders created in the system</p>
+          </div>
+
+          <NavLink className="text-link" to="/orders">
+            View all orders →
+          </NavLink>
+        </div>
+
+        <OrderTable rows={orders} />
+      </div>
+    </>
+  );
+}
+
 function Table({ columns, rows, empty = "No records found." }) { return <div className="table-wrap"><table><thead><tr>{columns.map(c => <th key={c.label}>{c.label}</th>)}</tr></thead><tbody>{rows.length ? rows.map((r, i) => <tr key={r.id || i}>{columns.map(c => <td key={c.label}>{c.render ? c.render(r) : r[c.key] ?? "—"}</td>)}</tr>) : <tr><td className="empty" colSpan={columns.length}>{empty}</td></tr>}</tbody></table></div> }
 function Status({ value }) { return <span className={`status ${String(value).toLowerCase()}`}>{value}</span> }
 function Modal({ title, onClose, children }) { return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal"><div className="modal-head"><h3>{title}</h3><button className="icon-btn" onClick={onClose}><X size={18} /></button></div>{children}</div></div> }
