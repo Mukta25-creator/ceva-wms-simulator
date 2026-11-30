@@ -8,7 +8,6 @@ import db from "./database.js";
 import "./seed.js";
 import { requireAuth } from "./auth.js";
 import { registerPhase5Routes } from "./phase5.js";
-import { registerPhase5Routes } from "./phase5.js";
 import { registerPhase6Routes } from "./phase6.js";
 
 
@@ -2481,6 +2480,12 @@ app.post("/api/shipments/:id/dispatch", asyncRoute((req, res) => {
 // ======================================================
 
 registerPhase5Routes(app, db);
+
+// ======================================================
+// PHASE 6: INBOUND MANAGEMENT & PUTAWAY
+// ======================================================
+
+registerPhase6Routes(app, db);
 
 
 // ======================================================
