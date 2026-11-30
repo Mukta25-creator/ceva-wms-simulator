@@ -8,6 +8,8 @@ import db from "./database.js";
 import "./seed.js";
 import { requireAuth } from "./auth.js";
 import { registerPhase5Routes } from "./phase5.js";
+import { registerPhase5Routes } from "./phase5.js";
+import { registerPhase6Routes } from "./phase6.js";
 
 
 if (!process.env.JWT_SECRET) {
