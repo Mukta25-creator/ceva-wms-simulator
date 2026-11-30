@@ -9,6 +9,7 @@ import "./seed.js";
 import { requireAuth } from "./auth.js";
 import { registerPhase5Routes } from "./phase5.js";
 import { registerPhase6Routes } from "./phase6.js";
+import { registerPhase7Routes } from "./phase7.js";
 
 
 if (!process.env.JWT_SECRET) {
@@ -2486,6 +2487,7 @@ registerPhase5Routes(app, db);
 // ======================================================
 
 registerPhase6Routes(app, db);
+registerPhase7Routes(app, db);
 
 
 // ======================================================
