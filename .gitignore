@@ -5,3 +5,6 @@ node_modules/
 *.sqlite-wal
 dist/
 .DS_Store
+
+# Editor recovery files
+..env.swp
