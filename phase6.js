@@ -332,7 +332,52 @@ export function registerPhase6Routes(app, db) {
         ORDER BY al.id
       `).all(id);
 
-      return res.json({ asn, lines });
+      const receipt = db.prepare(`
+        SELECT * FROM inbound_receipts
+        WHERE asn_id = ?
+        ORDER BY id DESC
+        LIMIT 1
+      `).get(id);
+
+      const receiptLines = receipt
+        ? db.prepare(`
+            SELECT rl.*, s.code AS sku_code,
+                   s.description AS sku_description
+            FROM inbound_receipt_lines rl
+            JOIN skus s ON s.id = rl.sku_id
+            WHERE rl.receipt_id = ?
+            ORDER BY rl.id
+          `).all(receipt.id)
+        : [];
+
+      const putawayTasks = receipt
+        ? db.prepare(`
+            SELECT p.*, s.code AS sku_code,
+                   s.description AS sku_description,
+                   w.code AS warehouse_code,
+                   fl.code AS source_location_code,
+                   tl.code AS destination_location_code,
+                   a.asn_number
+            FROM putaway_tasks p
+            JOIN inventory i ON i.id = p.source_inventory_id
+            JOIN skus s ON s.id = i.sku_id
+            JOIN warehouses w ON w.id = i.warehouse_id
+            JOIN locations fl ON fl.id = p.source_location_id
+            LEFT JOIN locations tl ON tl.id = p.destination_location_id
+            JOIN inbound_receipts r ON r.id = p.receipt_id
+            JOIN asns a ON a.id = r.asn_id
+            WHERE p.receipt_id = ?
+            ORDER BY p.id DESC
+          `).all(receipt.id)
+        : [];
+
+      return res.json({
+        asn,
+        lines,
+        receipt: receipt || null,
+        receiptLines,
+        putawayTasks
+      });
     } catch (error) {
       return res.status(error.statusCode || 500).json({
         error: error.message
