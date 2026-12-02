@@ -11,6 +11,7 @@ import { registerPhase5Routes } from "./phase5.js";
 import { registerPhase6Routes } from "./phase6.js";
 import { registerPhase7Routes } from "./phase7.js";
 import { registerPhase8Routes } from "./phase8.js";
+import { registerPhase9Routes } from "./phase9.js";
 
 
 if (!process.env.JWT_SECRET) {
@@ -2490,6 +2491,7 @@ registerPhase5Routes(app, db);
 registerPhase6Routes(app, db);
 registerPhase7Routes(app, db);
 registerPhase8Routes(app, db);
+registerPhase9Routes(app, db);
 
 
 // ======================================================
