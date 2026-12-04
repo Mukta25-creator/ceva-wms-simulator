@@ -7,12 +7,14 @@ import jwt from "jsonwebtoken";
 import db from "./database.js";
 import "./seed.js";
 import { requireAuth } from "./auth.js";
+import { requirePermission } from "./permissions.js";
 import { registerPhase5Routes } from "./phase5.js";
 import { registerPhase6Routes } from "./phase6.js";
 import { registerPhase7Routes } from "./phase7.js";
 import { registerPhase8Routes } from "./phase8.js";
 import { registerPhase9Routes } from "./phase9.js";
 import { registerPhase10Routes } from "./phase10.js";
+import { registerPhase11Routes } from "./phase11.js";
 
 
 if (!process.env.JWT_SECRET) {
@@ -109,6 +111,7 @@ app.post("/api/auth/login", asyncRoute((req, res) => {
 // ======================================================
 
 app.use("/api", requireAuth);
+app.use("/api", requirePermission());
 
 
 // ---------- Current User ----------
@@ -132,7 +135,7 @@ app.get("/api/auth/me", (req, res) => {
 
 app.get("/api/users", (_req, res) => {
   const users = db.prepare(`
-    SELECT id, name, role, active
+    SELECT id, name, email, role, active, created_at
     FROM users
     ORDER BY name
   `).all();
@@ -2507,6 +2510,7 @@ registerPhase7Routes(app, db);
 registerPhase8Routes(app, db);
 registerPhase9Routes(app, db);
 registerPhase10Routes(app, db);
+registerPhase11Routes(app, db);
 
 
 // ======================================================

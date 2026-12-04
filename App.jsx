@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Routes, Route, Navigate, NavLink, useNavigate } from "react-router-dom";
 import Operations from "./Operations.jsx";
 import Exceptions from "./Exceptions.jsx";
+import UsersPage from "./UsersPage.jsx";
 import { LayoutDashboard, Warehouse, Package, MapPin, Boxes, ClipboardList, Users, LogOut, Menu, Search, Plus, RefreshCw, X, Truck, ShieldCheck, Activity, AlertTriangle } from "lucide-react";
 /* import api from "./services/api"; */
 import api from "./api.js";
@@ -1055,6 +1056,5 @@ function Inbound() {
     </>
   );
 }
-function UsersPage() { const [rows, setRows] = useState([]); useEffect(() => { api.get("/users").then(r => setRows(r.data)); }, []); return <><PageTitle title="User Management" sub="View registered simulator users and their assigned roles." /><div className="panel"><Table rows={rows} columns={[{ label: "Name", key: "name" }, { label: "Email", key: "email" }, { label: "Role", key: "role" }, { label: "Active", render: r => <Status value={r.active ? "ACTIVE" : "INACTIVE"} /> }, { label: "Created", key: "created_at" }]} /></div><p className="tiny muted">User creation and role administration are planned for a subsequent security iteration. The seeded administrator is available for local testing.</p></>; }
 function OrderTable({ rows }) { return <Table rows={rows} columns={[{ label: "Order number", key: "order_number" }, { label: "Customer", key: "customer_name" }, { label: "Warehouse", key: "warehouse_code" }, { label: "Lines", key: "line_count" }, { label: "Status", render: r => <Status value={r.status} /> }]} />; }
 export default App;
