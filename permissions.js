@@ -87,6 +87,9 @@ function permissionForRequest(method, path) {
   if (/^\/api\/analytics(\/.*)?$/.test(path)) return "analytics.read";
   if (/^\/api\/operations(\/.*)?$/.test(path)) return "operations.read";
 
+  // Audit trail
+  if (/^\/api\/audit-trail(\/.*)?$/.test(path)) return "audit.read";
+
   // Exception management
   if (/^\/api\/exceptions(\/.*)?$/.test(path)) {
     return `exceptions.${action}`;

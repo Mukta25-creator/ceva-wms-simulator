@@ -30,16 +30,20 @@ button {
     min-height: 100vh
 }
 
+/* Sidebar: full height, scrolls if the screen is short, bottom section stays reachable */
 .sidebar {
     position: fixed;
     inset: 0 auto 0 0;
     width: 252px;
+    height: 100vh;
+    box-sizing: border-box;
     background: #111c32;
     color: #dce5f4;
-    padding: 25px 17px;
+    padding: 20px 17px;
     display: flex;
     flex-direction: column;
-    z-index: 5
+    overflow-y: auto;
+    z-index: 5;
 }
 
 .logo {
@@ -109,7 +113,9 @@ button {
 .side-bottom {
     margin-top: auto;
     display: grid;
-    gap: 14px
+    gap: 14px;
+    flex-shrink: 0;
+    padding-top: 12px;
 }
 
 .environment {
@@ -129,8 +135,12 @@ button {
     margin-right: 8px
 }
 
+/* Logout button (this rule comes after the shared nav/logout rule so it wins) */
 .logout {
-    background: transparent;
+    width: 100%;
+    cursor: pointer;
+    color: #ffffff;
+    background: #203657;
     border: 0;
     text-align: left
 }
@@ -1032,4 +1042,3 @@ td select {
         padding: 17px;
     }
 }
-
