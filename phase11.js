@@ -29,6 +29,8 @@ export const ROLES = {
       "operations.read",
       "exceptions.read",
       "exceptions.write",
+      "notifications.read",
+      "notifications.write",
       "users.read"
     ]
   },
@@ -46,7 +48,8 @@ export const ROLES = {
       "packing.write",
       "shipping.read",
       "returns.read",
-      "exceptions.read"
+      "exceptions.read",
+      "notifications.read"
     ]
   },
   VIEWER: {
@@ -63,7 +66,8 @@ export const ROLES = {
       "returns.read",
       "analytics.read",
       "operations.read",
-      "exceptions.read"
+      "exceptions.read",
+      "notifications.read"
     ]
   }
 };

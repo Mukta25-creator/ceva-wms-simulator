@@ -1042,3 +1042,23 @@ td select {
         padding: 17px;
     }
 }
+/* Phase 13 - Notification Centre */
+.sidebar nav a {
+    position: relative;
+}
+
+.notification-badge {
+    margin-left: auto;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #dc3545;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+}

@@ -16,6 +16,7 @@ import { registerPhase9Routes } from "./phase9.js";
 import { registerPhase10Routes } from "./phase10.js";
 import { registerPhase11Routes } from "./phase11.js";
 import { registerPhase12Routes } from "./phase12.js";
+import { registerPhase13Routes } from "./phase13.js";
 
 
 if (!process.env.JWT_SECRET) {
@@ -2513,7 +2514,7 @@ registerPhase9Routes(app, db);
 registerPhase10Routes(app, db);
 registerPhase11Routes(app, db);
 registerPhase12Routes(app, db);
-
+registerPhase13Routes(app, db);
 
 // ======================================================
 // GLOBAL ERROR HANDLER

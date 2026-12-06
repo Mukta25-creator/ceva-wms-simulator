@@ -4,8 +4,9 @@ import Operations from "./Operations.jsx";
 import Exceptions from "./Exceptions.jsx";
 import UsersPage from "./UsersPage.jsx";
 import AuditTrail from "./AuditTrail.jsx";
+import Notifications from "./Notifications.jsx";
 
-import { LayoutDashboard, Warehouse, Package, MapPin, Boxes, ClipboardList, Users, LogOut, Menu, Search, Plus, RefreshCw, X, Truck, ShieldCheck, Activity, AlertTriangle } from "lucide-react";
+import { LayoutDashboard, Warehouse, Package, MapPin, Boxes, ClipboardList, Users, LogOut, Menu, Search, Plus, RefreshCw, X, Truck, ShieldCheck, Activity, AlertTriangle, Bell } from "lucide-react";
 /* import api from "./services/api"; */
 import api from "./api.js";
 
@@ -20,12 +21,13 @@ function App() {
   useEffect(() => { const token = localStorage.getItem("wms_token"); if (!token) { setChecking(false); return; } api.get("/auth/me").then(r => setUser(r.data)).catch(() => localStorage.removeItem("wms_token")).finally(() => setChecking(false)); }, []);
   if (checking) return <div className="loading">Loading WMS…</div>;
   if (!user) return <Login onLogin={setUser} />;
-  return <div className="app-shell"><Sidebar user={user} onLogout={() => { localStorage.removeItem("wms_token"); setUser(null); }} /><main className="main"><header className="topbar"><div><span className="eyebrow">WAREHOUSE MANAGEMENT</span><h2>Operations workspace</h2></div><div className="user-pill"><span className="avatar">{user.name?.[0] || "U"}</span><span><b>{user.name}</b><small>{user.role}</small></span></div></header><div className="content"><Routes><Route path="/" element={<Dashboard />} /><Route path="/warehouses" element={<MasterPage title="Warehouse Management" endpoint="warehouses" fields={[["code", "Warehouse code"], ["name", "Warehouse name"], ["address", "Address"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/skus" element={<MasterPage title="SKU / Item Master" endpoint="skus" fields={[["code", "SKU code"], ["description", "Description"], ["barcode", "Barcode"], ["uom", "Unit of measure"], ["category", "Category"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/locations" element={<Locations />} /><Route path="/inventory" element={<Inventory />} /><Route path="/orders" element={<Orders />} /> <Route path="/inbound" element={<Inbound />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit-trail" element={<AuditTrail />} /><Route path="/operations" element={<Operations />} /><Route path="/exceptions" element={<Exceptions />} /></Routes></div><footer>WareNex WMS</footer></main></div>;
+  return <div className="app-shell"><Sidebar user={user} onLogout={() => { localStorage.removeItem("wms_token"); setUser(null); }} /><main className="main"><header className="topbar"><div><span className="eyebrow">WAREHOUSE MANAGEMENT</span><h2>Operations workspace</h2></div><div className="user-pill"><span className="avatar">{user.name?.[0] || "U"}</span><span><b>{user.name}</b><small>{user.role}</small></span></div></header><div className="content"><Routes><Route path="/" element={<Dashboard />} /><Route path="/warehouses" element={<MasterPage title="Warehouse Management" endpoint="warehouses" fields={[["code", "Warehouse code"], ["name", "Warehouse name"], ["address", "Address"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/skus" element={<MasterPage title="SKU / Item Master" endpoint="skus" fields={[["code", "SKU code"], ["description", "Description"], ["barcode", "Barcode"], ["uom", "Unit of measure"], ["category", "Category"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/locations" element={<Locations />} /><Route path="/inventory" element={<Inventory />} /><Route path="/orders" element={<Orders />} /> <Route path="/inbound" element={<Inbound />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit-trail" element={<AuditTrail />} /><Route path="/operations" element={<Operations />} /><Route path="/exceptions" element={<Exceptions />} /><Route path="/notifications" element={<Notifications />} /></Routes></div><footer>WareNex WMS</footer></main></div>;
 }
 const nav = [
   ["/", "Dashboard", LayoutDashboard],
   ["/operations", "Operations Console", Activity],
   ["/exceptions", "Exception Management", AlertTriangle],
+  ["/notifications", "Notifications", Bell],
   ["/warehouses", "Warehouses", Warehouse],
   ["/skus", "SKU / Item Master", Package],
   ["/locations", "Locations", MapPin],
@@ -37,6 +39,28 @@ const nav = [
 ];
 function Sidebar({ user, onLogout }) {
   const [open, setOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+
+    const loadUnreadCount = async () => {
+      try {
+        const { data } = await api.get("/notifications/unread-count");
+        if (active) setUnreadCount(Number(data.unreadCount || 0));
+      } catch (err) {
+        console.error("Unread notification count failed:", err);
+      }
+    };
+
+    loadUnreadCount();
+    const interval = setInterval(loadUnreadCount, 60000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   const visibleNav = nav.filter(
     ([to]) =>
@@ -71,6 +95,11 @@ function Sidebar({ user, onLogout }) {
             >
               <Icon size={18} />
               {label}
+              {to === "/notifications" && unreadCount > 0 && (
+                <span className="notification-badge">
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
