@@ -4,8 +4,8 @@ import cors from "cors";
 import helmet from "helmet";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { rateLimit } from "express-rate-limit";
 import db from "./database.js";
-import "./seed.js";
 import { requireAuth } from "./auth.js";
 import { requirePermission } from "./permissions.js";
 import { registerPhase5Routes } from "./phase5.js";
@@ -17,20 +17,120 @@ import { registerPhase10Routes } from "./phase10.js";
 import { registerPhase11Routes } from "./phase11.js";
 import { registerPhase12Routes } from "./phase12.js";
 import { registerPhase13Routes } from "./phase13.js";
+import { registerPhase15Routes } from "./phase15.js";
+import {
+  registerPhase14Routes,
+  startPhase14Scheduler
+} from "./phase14.js";
 
 
-if (!process.env.JWT_SECRET) {
+
+const isProduction = process.env.NODE_ENV === "production";
+
+const jwtSecret = process.env.JWT_SECRET || "";
+
+if (!jwtSecret) {
+  console.error("JWT_SECRET is missing. Configure it in your environment.");
+  process.exit(1);
+}
+
+if (
+  isProduction &&
+  (
+    jwtSecret.length < 64 ||
+    jwtSecret === "replace-this-with-a-long-random-secret"
+  )
+) {
   console.error(
-    "JWT_SECRET is missing. Create a .env file and set JWT_SECRET=your-secret-text"
+    "Production requires a strong JWT_SECRET of at least 64 characters."
   );
   process.exit(1);
+}
+
+const rawPort = process.env.PORT || "5000";
+const PORT = Number(rawPort);
+
+if (
+  !Number.isInteger(PORT) ||
+  PORT < 1 ||
+  PORT > 65535
+) {
+  console.error("PORT must be a valid integer between 1 and 65535.");
+  process.exit(1);
+}
+
+const configuredOrigins = (
+  process.env.FRONTEND_ORIGINS ||
+  (!isProduction ? process.env.FRONTEND_ORIGIN : "") ||
+  (!isProduction ? "http://localhost:5173" : "")
+)
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+
+if (isProduction && configuredOrigins.length === 0) {
+  console.error(
+    "FRONTEND_ORIGINS must be configured before starting in production."
+  );
+  process.exit(1);
+}
+
+const allowedOrigins = new Set();
+
+for (const value of configuredOrigins) {
+  let parsed;
+
+  try {
+    parsed = new URL(value);
+  } catch {
+    console.error("Invalid frontend origin in environment configuration.");
+    process.exit(1);
+  }
+
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.origin !== value
+  ) {
+    console.error("Frontend entries must be exact origins without paths.");
+    process.exit(1);
+  }
+
+  if (isProduction && parsed.protocol !== "https:") {
+    console.error("Production frontend origins must use HTTPS.");
+    process.exit(1);
+  }
+
+  allowedOrigins.add(parsed.origin);
 }
 
 const app = express();
 
 app.use(helmet());
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN || true }));
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(null, false);
+  }
+}));
+
 app.use(express.json({ limit: "1mb" }));
+
+// ---------- Login rate limiting ----------
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  message: {
+    message: "Too many login attempts. Please try again in 15 minutes."
+  }
+});
 
 const asyncRoute = (fn) => (req, res, next) => {
   try {
@@ -54,16 +154,27 @@ const httpError = (message, statusCode = 400) =>
 // ======================================================
 
 app.get("/api/health", (_req, res) => {
-  res.json({
-    status: "ok",
-    service: "CEVA WMS Simulator API"
-  });
+  try {
+    db.prepare("SELECT 1 AS ok").get();
+
+    return res.json({
+      status: "ok",
+      service: "WareNex WMS API",
+      database: "connected"
+    });
+  } catch {
+    return res.status(503).json({
+      status: "error",
+      service: "WareNex WMS API",
+      database: "unavailable"
+    });
+  }
 });
 
 
 // ---------- Authentication: Login ----------
 
-app.post("/api/auth/login", asyncRoute((req, res) => {
+app.post("/api/auth/login", loginLimiter, asyncRoute((req, res) => {
   const email = clean(req.body.email).toLowerCase();
 
   const user = db.prepare(
@@ -2515,6 +2626,8 @@ registerPhase10Routes(app, db);
 registerPhase11Routes(app, db);
 registerPhase12Routes(app, db);
 registerPhase13Routes(app, db);
+registerPhase14Routes(app, db);
+registerPhase15Routes(app, db);
 
 // ======================================================
 // GLOBAL ERROR HANDLER
@@ -2543,8 +2656,7 @@ app.use((err, req, res, next) => {
 // START SERVER
 // ======================================================
 
-const PORT = process.env.PORT || 5000;
-
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`WMS API running on port ${PORT}`);
+  console.log(`WareNex WMS API running on port ${PORT}`);
+  startPhase14Scheduler(db);
 });

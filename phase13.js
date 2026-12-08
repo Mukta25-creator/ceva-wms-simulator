@@ -1,276 +1,4 @@
-export function registerPhase13Routes(app, db) {
-  // =====================================================
-  // PHASE 13: NOTIFICATIONS & AUTOMATIC ALERT GENERATION
-  // =====================================================
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER REFERENCES users(id),
-      warehouse_id INTEGER REFERENCES warehouses(id),
-      notification_type TEXT NOT NULL,
-      priority TEXT NOT NULL DEFAULT 'MEDIUM'
-        CHECK(priority IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')),
-      title TEXT NOT NULL,
-      message TEXT NOT NULL,
-      reference TEXT DEFAULT '',
-      is_read INTEGER NOT NULL DEFAULT 0
-        CHECK(is_read IN (0, 1)),
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_notifications_user
-    ON notifications(user_id);
-
-    CREATE INDEX IF NOT EXISTS idx_notifications_read
-    ON notifications(is_read);
-
-    CREATE INDEX IF NOT EXISTS idx_notifications_created
-    ON notifications(created_at);
-  `);
-
-  // Safe, repeatable migrations
-  const notificationColumns = db.prepare(
-    "PRAGMA table_info(notifications)"
-  ).all().map(column => column.name);
-
-  if (!notificationColumns.includes("source_key")) {
-    db.exec("ALTER TABLE notifications ADD COLUMN source_key TEXT");
-  }
-
-  if (!notificationColumns.includes("is_active")) {
-    db.exec(`
-      ALTER TABLE notifications
-      ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1
-    `);
-  }
-
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_source_key
-    ON notifications(source_key)
-    WHERE source_key IS NOT NULL;
-
-    CREATE TABLE IF NOT EXISTS inventory_alert_thresholds (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
-      sku_id INTEGER NOT NULL REFERENCES skus(id),
-      minimum_available_qty REAL NOT NULL
-        CHECK(minimum_available_qty >= 0),
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(warehouse_id, sku_id)
-    );
-  `);
-
-  // -----------------------------------------------------
-  // GET UNREAD NOTIFICATION COUNT
-  // -----------------------------------------------------
-
-  app.get("/api/notifications/unread-count", (req, res) => {
-    const result = db.prepare(`
-      SELECT COUNT(*) AS unread_count
-      FROM notifications
-      WHERE is_read = 0
-        AND is_active = 1
-        AND (user_id IS NULL OR user_id = ?)
-    `).get(req.user.id);
-
-    res.json({ unreadCount: result.unread_count });
-  });
-
-  // -----------------------------------------------------
-  // GET NOTIFICATIONS WITH FILTERS AND PAGINATION
-  // -----------------------------------------------------
-
-  app.get("/api/notifications", (req, res) => {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, Number.parseInt(req.query.limit, 10) || 25)
-    );
-
-    const conditions = [
-      "n.is_active = 1",
-      "(n.user_id IS NULL OR n.user_id = ?)"
-    ];
-
-    const params = [req.user.id];
-
-    if (req.query.type) {
-      conditions.push("n.notification_type = ?");
-      params.push(String(req.query.type).toUpperCase());
-    }
-
-    if (req.query.priority) {
-      const priority = String(req.query.priority).toUpperCase();
-
-      if (!["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(priority)) {
-        return res.status(400).json({
-          message: "Invalid notification priority"
-        });
-      }
-
-      conditions.push("n.priority = ?");
-      params.push(priority);
-    }
-
-    if (req.query.status) {
-      const status = String(req.query.status).toLowerCase();
-
-      if (!["read", "unread"].includes(status)) {
-        return res.status(400).json({
-          message: "Status must be read or unread"
-        });
-      }
-
-      conditions.push("n.is_read = ?");
-      params.push(status === "read" ? 1 : 0);
-    }
-
-    if (req.query.warehouse_id) {
-      const warehouseId = Number(req.query.warehouse_id);
-
-      if (!Number.isInteger(warehouseId) || warehouseId <= 0) {
-        return res.status(400).json({
-          message: "Invalid warehouse ID"
-        });
-      }
-
-      conditions.push("n.warehouse_id = ?");
-      params.push(warehouseId);
-    }
-
-    const whereClause = conditions.join(" AND ");
-
-    const total = db.prepare(`
-      SELECT COUNT(*) AS total
-      FROM notifications n
-      WHERE ${whereClause}
-    `).get(...params).total;
-
-    const items = db.prepare(`
-      SELECT
-        n.id,
-        n.user_id,
-        n.warehouse_id,
-        w.name AS warehouse_name,
-        n.notification_type,
-        n.priority,
-        n.title,
-        n.message,
-        n.reference,
-        n.is_read,
-        n.created_at
-      FROM notifications n
-      LEFT JOIN warehouses w ON w.id = n.warehouse_id
-      WHERE ${whereClause}
-      ORDER BY n.created_at DESC, n.id DESC
-      LIMIT ? OFFSET ?
-    `).all(...params, limit, (page - 1) * limit);
-
-    const unreadCount = db.prepare(`
-      SELECT COUNT(*) AS count
-      FROM notifications
-      WHERE is_read = 0
-        AND is_active = 1
-        AND (user_id IS NULL OR user_id = ?)
-    `).get(req.user.id).count;
-
-    res.json({
-      items,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit)
-      },
-      unreadCount
-    });
-  });
-
-  // -----------------------------------------------------
-  // INVENTORY ALERT THRESHOLDS
-  // -----------------------------------------------------
-
-  app.get("/api/notifications/thresholds", (req, res) => {
-    const items = db.prepare(`
-      SELECT
-        t.id,
-        t.warehouse_id,
-        w.name AS warehouse_name,
-        t.sku_id,
-        s.code AS sku_code,
-        s.description AS sku_description,
-        t.minimum_available_qty,
-        t.created_at,
-        t.updated_at
-      FROM inventory_alert_thresholds t
-      JOIN warehouses w ON w.id = t.warehouse_id
-      JOIN skus s ON s.id = t.sku_id
-      ORDER BY w.name, s.code
-    `).all();
-
-    res.json({ items });
-  });
-
-  app.put("/api/notifications/thresholds", (req, res) => {
-    const warehouseId = Number(req.body.warehouse_id);
-    const skuId = Number(req.body.sku_id);
-    const minimumQty = Number(req.body.minimum_available_qty);
-
-    if (
-      !Number.isInteger(warehouseId) ||
-      warehouseId <= 0 ||
-      !Number.isInteger(skuId) ||
-      skuId <= 0 ||
-      !Number.isFinite(minimumQty) ||
-      minimumQty < 0
-    ) {
-      return res.status(400).json({
-        message: "Provide valid warehouse_id, sku_id and minimum_available_qty"
-      });
-    }
-
-    const warehouse = db.prepare(
-      "SELECT id FROM warehouses WHERE id = ?"
-    ).get(warehouseId);
-
-    const sku = db.prepare(
-      "SELECT id FROM skus WHERE id = ?"
-    ).get(skuId);
-
-    if (!warehouse || !sku) {
-      return res.status(404).json({
-        message: "Warehouse or SKU not found"
-      });
-    }
-
-    db.prepare(`
-      INSERT INTO inventory_alert_thresholds (
-        warehouse_id,
-        sku_id,
-        minimum_available_qty
-      )
-      VALUES (?, ?, ?)
-      ON CONFLICT(warehouse_id, sku_id)
-      DO UPDATE SET
-        minimum_available_qty = excluded.minimum_available_qty,
-        updated_at = CURRENT_TIMESTAMP
-    `).run(warehouseId, skuId, minimumQty);
-
-    res.json({
-      message: "Inventory alert threshold saved",
-      warehouse_id: warehouseId,
-      sku_id: skuId,
-      minimum_available_qty: minimumQty
-    });
-  });
-
-  // -----------------------------------------------------
-  // AUTOMATIC ALERT GENERATION
-  // -----------------------------------------------------
-
-  app.post("/api/notifications/generate", (req, res) => {
+export function generateAutomaticAlerts(db) {
     const alerts = [];
 
     // 1. LOW STOCK
@@ -549,7 +277,7 @@ export function registerPhase13Routes(app, db) {
 
     const deactivatedCount = saveAlerts();
 
-    res.json({
+    return {
       message: "Automatic notification generation completed",
       summary: {
         detected: alerts.length,
@@ -567,7 +295,283 @@ export function registerPhase13Routes(app, db) {
         orderDelay: delayedOrders.length,
         exceptions: exceptions.length
       }
+    };
+}
+
+export function registerPhase13Routes(app, db) {
+  // =====================================================
+  // PHASE 13: NOTIFICATIONS & AUTOMATIC ALERT GENERATION
+  // =====================================================
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id),
+      warehouse_id INTEGER REFERENCES warehouses(id),
+      notification_type TEXT NOT NULL,
+      priority TEXT NOT NULL DEFAULT 'MEDIUM'
+        CHECK(priority IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')),
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      reference TEXT DEFAULT '',
+      is_read INTEGER NOT NULL DEFAULT 0
+        CHECK(is_read IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_user
+    ON notifications(user_id);
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_read
+    ON notifications(is_read);
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_created
+    ON notifications(created_at);
+  `);
+
+  // Safe, repeatable migrations
+  const notificationColumns = db.prepare(
+    "PRAGMA table_info(notifications)"
+  ).all().map(column => column.name);
+
+  if (!notificationColumns.includes("source_key")) {
+    db.exec("ALTER TABLE notifications ADD COLUMN source_key TEXT");
+  }
+
+  if (!notificationColumns.includes("is_active")) {
+    db.exec(`
+      ALTER TABLE notifications
+      ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1
+    `);
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_source_key
+    ON notifications(source_key)
+    WHERE source_key IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS inventory_alert_thresholds (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+      sku_id INTEGER NOT NULL REFERENCES skus(id),
+      minimum_available_qty REAL NOT NULL
+        CHECK(minimum_available_qty >= 0),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(warehouse_id, sku_id)
+    );
+  `);
+
+  // -----------------------------------------------------
+  // GET UNREAD NOTIFICATION COUNT
+  // -----------------------------------------------------
+
+  app.get("/api/notifications/unread-count", (req, res) => {
+    const result = db.prepare(`
+      SELECT COUNT(*) AS unread_count
+      FROM notifications
+      WHERE is_read = 0
+        AND is_active = 1
+        AND (user_id IS NULL OR user_id = ?)
+    `).get(req.user.id);
+
+    res.json({ unreadCount: result.unread_count });
+  });
+
+  // -----------------------------------------------------
+  // GET NOTIFICATIONS WITH FILTERS AND PAGINATION
+  // -----------------------------------------------------
+
+  app.get("/api/notifications", (req, res) => {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 25)
+    );
+
+    const conditions = [
+      "n.is_active = 1",
+      "(n.user_id IS NULL OR n.user_id = ?)"
+    ];
+
+    const params = [req.user.id];
+
+    if (req.query.type) {
+      conditions.push("n.notification_type = ?");
+      params.push(String(req.query.type).toUpperCase());
+    }
+
+    if (req.query.priority) {
+      const priority = String(req.query.priority).toUpperCase();
+
+      if (!["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(priority)) {
+        return res.status(400).json({
+          message: "Invalid notification priority"
+        });
+      }
+
+      conditions.push("n.priority = ?");
+      params.push(priority);
+    }
+
+    if (req.query.status) {
+      const status = String(req.query.status).toLowerCase();
+
+      if (!["read", "unread"].includes(status)) {
+        return res.status(400).json({
+          message: "Status must be read or unread"
+        });
+      }
+
+      conditions.push("n.is_read = ?");
+      params.push(status === "read" ? 1 : 0);
+    }
+
+    if (req.query.warehouse_id) {
+      const warehouseId = Number(req.query.warehouse_id);
+
+      if (!Number.isInteger(warehouseId) || warehouseId <= 0) {
+        return res.status(400).json({
+          message: "Invalid warehouse ID"
+        });
+      }
+
+      conditions.push("n.warehouse_id = ?");
+      params.push(warehouseId);
+    }
+
+    const whereClause = conditions.join(" AND ");
+
+    const total = db.prepare(`
+      SELECT COUNT(*) AS total
+      FROM notifications n
+      WHERE ${whereClause}
+    `).get(...params).total;
+
+    const items = db.prepare(`
+      SELECT
+        n.id,
+        n.user_id,
+        n.warehouse_id,
+        w.name AS warehouse_name,
+        n.notification_type,
+        n.priority,
+        n.title,
+        n.message,
+        n.reference,
+        n.is_read,
+        n.created_at
+      FROM notifications n
+      LEFT JOIN warehouses w ON w.id = n.warehouse_id
+      WHERE ${whereClause}
+      ORDER BY n.created_at DESC, n.id DESC
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, (page - 1) * limit);
+
+    const unreadCount = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM notifications
+      WHERE is_read = 0
+        AND is_active = 1
+        AND (user_id IS NULL OR user_id = ?)
+    `).get(req.user.id).count;
+
+    res.json({
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit)
+      },
+      unreadCount
     });
+  });
+
+  // -----------------------------------------------------
+  // INVENTORY ALERT THRESHOLDS
+  // -----------------------------------------------------
+
+  app.get("/api/notifications/thresholds", (req, res) => {
+    const items = db.prepare(`
+      SELECT
+        t.id,
+        t.warehouse_id,
+        w.name AS warehouse_name,
+        t.sku_id,
+        s.code AS sku_code,
+        s.description AS sku_description,
+        t.minimum_available_qty,
+        t.created_at,
+        t.updated_at
+      FROM inventory_alert_thresholds t
+      JOIN warehouses w ON w.id = t.warehouse_id
+      JOIN skus s ON s.id = t.sku_id
+      ORDER BY w.name, s.code
+    `).all();
+
+    res.json({ items });
+  });
+
+  app.put("/api/notifications/thresholds", (req, res) => {
+    const warehouseId = Number(req.body.warehouse_id);
+    const skuId = Number(req.body.sku_id);
+    const minimumQty = Number(req.body.minimum_available_qty);
+
+    if (
+      !Number.isInteger(warehouseId) ||
+      warehouseId <= 0 ||
+      !Number.isInteger(skuId) ||
+      skuId <= 0 ||
+      !Number.isFinite(minimumQty) ||
+      minimumQty < 0
+    ) {
+      return res.status(400).json({
+        message: "Provide valid warehouse_id, sku_id and minimum_available_qty"
+      });
+    }
+
+    const warehouse = db.prepare(
+      "SELECT id FROM warehouses WHERE id = ?"
+    ).get(warehouseId);
+
+    const sku = db.prepare(
+      "SELECT id FROM skus WHERE id = ?"
+    ).get(skuId);
+
+    if (!warehouse || !sku) {
+      return res.status(404).json({
+        message: "Warehouse or SKU not found"
+      });
+    }
+
+    db.prepare(`
+      INSERT INTO inventory_alert_thresholds (
+        warehouse_id,
+        sku_id,
+        minimum_available_qty
+      )
+      VALUES (?, ?, ?)
+      ON CONFLICT(warehouse_id, sku_id)
+      DO UPDATE SET
+        minimum_available_qty = excluded.minimum_available_qty,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(warehouseId, skuId, minimumQty);
+
+    res.json({
+      message: "Inventory alert threshold saved",
+      warehouse_id: warehouseId,
+      sku_id: skuId,
+      minimum_available_qty: minimumQty
+    });
+  });
+
+  // -----------------------------------------------------
+  // AUTOMATIC ALERT GENERATION
+  // -----------------------------------------------------
+
+  app.post("/api/notifications/generate", (req, res) => {
+    res.json(generateAutomaticAlerts(db));
   });
 
   // -----------------------------------------------------

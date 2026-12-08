@@ -7,4 +7,7 @@ dist/
 .DS_Store
 
 # Editor recovery files
-..env.swp
+*.swp
+
+# Private database backup exports
+offsite-export/

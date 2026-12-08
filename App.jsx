@@ -5,29 +5,33 @@ import Exceptions from "./Exceptions.jsx";
 import UsersPage from "./UsersPage.jsx";
 import AuditTrail from "./AuditTrail.jsx";
 import Notifications from "./Notifications.jsx";
+import JobsPage from "./JobsPage.jsx";
+import InterfacesPage from "./InterfacesPage.jsx";
 
-import { LayoutDashboard, Warehouse, Package, MapPin, Boxes, ClipboardList, Users, LogOut, Menu, Search, Plus, RefreshCw, X, Truck, ShieldCheck, Activity, AlertTriangle, Bell } from "lucide-react";
+import { LayoutDashboard, Warehouse, Package, MapPin, Boxes, ClipboardList, Users, LogOut, Menu, Search, Plus, RefreshCw, X, Truck, ShieldCheck, Activity, AlertTriangle, Bell, Timer, Network } from "lucide-react";
 /* import api from "./services/api"; */
 import api from "./api.js";
 
 const moneyless = n => Number(n || 0).toLocaleString();
 function Login({ onLogin }) {
-  const [email, setEmail] = useState("admin@wms.local"), [password, setPassword] = useState("Admin@123"), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   async function submit(e) { e.preventDefault(); setBusy(true); setError(""); try { const { data } = await api.post("/auth/login", { email, password }); localStorage.setItem("wms_token", data.token); onLogin(data.user); } catch (err) { setError(err.response?.data?.message || "Unable to sign in. Check the API is running."); } finally { setBusy(false); } }
-  return <div className="login-shell"><div className="login-card"><div className="brand-mark">W</div><p className="eyebrow">WAREHOUSE MANAGEMENT PLATFORM</p><h2 className="brand-name">WareNex</h2><p className="brand-tagline">Manage. Track. Fulfil. Optimise.</p><h1>Welcome back</h1><p className="muted">Sign in to your WMS workspace.</p><form onSubmit={submit}><label>Email address</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} required /><label>Password</label><input type="password" value={password} onChange={e => setPassword(e.target.value)} required /><button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>{error && <p className="error">{error}</p>}</form><div className="demo-note"><ShieldCheck size={16} /> Demo: admin@wms.local / Admin@123</div><p className="tiny muted">Warehouse Management · WareNex</p></div></div>;
+  return <div className="login-shell"><div className="login-card"><div className="brand-mark">W</div><p className="eyebrow">WAREHOUSE MANAGEMENT PLATFORM</p><h2 className="brand-name">WareNex</h2><p className="brand-tagline">Manage. Track. Fulfil. Optimise.</p><h1>Welcome back</h1><p className="muted">Sign in to your WMS workspace.</p><form onSubmit={submit}><label>Email address</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} required /><label>Password</label><input type="password" value={password} onChange={e => setPassword(e.target.value)} required /><button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>{error && <p className="error">{error}</p>}</form><p className="tiny muted">Warehouse Management · WareNex</p></div></div>;
 }
 function App() {
   const [user, setUser] = useState(null), [checking, setChecking] = useState(true);
   useEffect(() => { const token = localStorage.getItem("wms_token"); if (!token) { setChecking(false); return; } api.get("/auth/me").then(r => setUser(r.data)).catch(() => localStorage.removeItem("wms_token")).finally(() => setChecking(false)); }, []);
   if (checking) return <div className="loading">Loading WMS…</div>;
   if (!user) return <Login onLogin={setUser} />;
-  return <div className="app-shell"><Sidebar user={user} onLogout={() => { localStorage.removeItem("wms_token"); setUser(null); }} /><main className="main"><header className="topbar"><div><span className="eyebrow">WAREHOUSE MANAGEMENT</span><h2>Operations workspace</h2></div><div className="user-pill"><span className="avatar">{user.name?.[0] || "U"}</span><span><b>{user.name}</b><small>{user.role}</small></span></div></header><div className="content"><Routes><Route path="/" element={<Dashboard />} /><Route path="/warehouses" element={<MasterPage title="Warehouse Management" endpoint="warehouses" fields={[["code", "Warehouse code"], ["name", "Warehouse name"], ["address", "Address"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/skus" element={<MasterPage title="SKU / Item Master" endpoint="skus" fields={[["code", "SKU code"], ["description", "Description"], ["barcode", "Barcode"], ["uom", "Unit of measure"], ["category", "Category"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/locations" element={<Locations />} /><Route path="/inventory" element={<Inventory />} /><Route path="/orders" element={<Orders />} /> <Route path="/inbound" element={<Inbound />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit-trail" element={<AuditTrail />} /><Route path="/operations" element={<Operations />} /><Route path="/exceptions" element={<Exceptions />} /><Route path="/notifications" element={<Notifications />} /></Routes></div><footer>WareNex WMS</footer></main></div>;
+  return <div className="app-shell"><Sidebar user={user} onLogout={() => { localStorage.removeItem("wms_token"); setUser(null); }} /><main className="main"><header className="topbar"><div><span className="eyebrow">WAREHOUSE MANAGEMENT</span><h2>Operations workspace</h2></div><div className="user-pill"><span className="avatar">{user.name?.[0] || "U"}</span><span><b>{user.name}</b><small>{user.role}</small></span></div></header><div className="content"><Routes><Route path="/" element={<Dashboard />} /><Route path="/warehouses" element={<MasterPage title="Warehouse Management" endpoint="warehouses" fields={[["code", "Warehouse code"], ["name", "Warehouse name"], ["address", "Address"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/skus" element={<MasterPage title="SKU / Item Master" endpoint="skus" fields={[["code", "SKU code"], ["description", "Description"], ["barcode", "Barcode"], ["uom", "Unit of measure"], ["category", "Category"], ["status", "Status", "select", "ACTIVE,INACTIVE"]]} />} /><Route path="/locations" element={<Locations />} /><Route path="/inventory" element={<Inventory />} /><Route path="/orders" element={<Orders />} /> <Route path="/inbound" element={<Inbound />} /><Route path="/users" element={<UsersPage />} /><Route path="/audit-trail" element={<AuditTrail />} /><Route path="/operations" element={<Operations />} /><Route path="/exceptions" element={<Exceptions />} /><Route path="/notifications" element={<Notifications />} /> <Route path="/jobs" element={user.role === "ADMIN" ? <JobsPage /> : <Navigate to="/" replace />} /> <Route path="/interfaces" element={user.role === "ADMIN" ? <InterfacesPage /> : <Navigate to="/" replace />} /></Routes></div><footer>WareNex WMS</footer></main></div>;
 }
 const nav = [
   ["/", "Dashboard", LayoutDashboard],
   ["/operations", "Operations Console", Activity],
   ["/exceptions", "Exception Management", AlertTriangle],
   ["/notifications", "Notifications", Bell],
+  ["/jobs", "Jobs Management", Timer],
+  ["/interfaces", "Interface Monitor", Network],
   ["/warehouses", "Warehouses", Warehouse],
   ["/skus", "SKU / Item Master", Package],
   ["/locations", "Locations", MapPin],
@@ -62,11 +66,12 @@ function Sidebar({ user, onLogout }) {
     };
   }, []);
 
-  const visibleNav = nav.filter(
-    ([to]) =>
-      to !== "/audit-trail" ||
-      ["ADMIN", "SUPERVISOR"].includes(user?.role)
-  );
+  const visibleNav = nav.filter(([to]) => {
+    if (to === "/audit-trail") return ["ADMIN", "SUPERVISOR"].includes(user?.role);
+    if (to === "/jobs") return user?.role === "ADMIN";
+    if (to === "/interfaces") return user?.role === "ADMIN";
+    return true;
+  });
 
   return (
     <>

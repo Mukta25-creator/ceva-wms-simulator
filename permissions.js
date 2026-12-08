@@ -90,6 +90,16 @@ function permissionForRequest(method, path) {
   // Audit trail
   if (/^\/api\/audit-trail(\/.*)?$/.test(path)) return "audit.read";
 
+  // Scheduled jobs: administrator access only
+  if (/^\/api\/jobs(\/.*)?$/.test(path)) {
+    return `jobs.${action}`;
+  }
+
+  // Phase 15: Interface monitoring and management
+  if (/^\/api\/interfaces(\/.*)?$/.test(path)) {
+    return `interfaces.${action}`;
+  }
+
   // Notifications
   if (/^\/api\/notifications(\/.*)?$/.test(path)) {
   return `notifications.${action}`;
