@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Network, ArrowDownToLine, ArrowUpFromLine, CheckCircle2, XCircle, Clock3, Eye, X } from "lucide-react";
+import { RefreshCw, Network, ArrowDownToLine, ArrowUpFromLine, CheckCircle2, XCircle, Eye, X, Plus, Trash2 } from "lucide-react";
 import api from "./api.js";
 
 const fmt = value => Number(value || 0).toLocaleString();
@@ -42,6 +42,23 @@ export default function InterfacesPage() {
   const [selected, setSelected] = useState(null);
   const [logs, setLogs] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const [showImport, setShowImport] = useState(false);
+  const [warehouses, setWarehouses] = useState([]);
+  const [skus, setSkus] = useState([]);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importSuccess, setImportSuccess] = useState("");
+  const [importForm, setImportForm] = useState({
+    external_order_id: "",
+    order_number: "",
+    customer_name: "",
+    warehouse_code: "",
+    notes: ""
+  });
+  const [lines, setLines] = useState([
+    { id: 1, sku_code: "", quantity: 1 }
+  ]);
 
   const load = async (page = 1) => {
     try {
@@ -108,6 +125,111 @@ export default function InterfacesPage() {
     setLogs([]);
   };
 
+  const openImport = async () => {
+    setImportError("");
+    setImportSuccess("");
+    setImportLoading(true);
+
+    const reference = Date.now();
+
+    setImportForm({
+      external_order_id: `ERP-DEMO-${reference}`,
+      order_number: `ERP-WMS-${reference}`,
+      customer_name: "",
+      warehouse_code: "",
+      notes: ""
+    });
+    setLines([{ id: reference, sku_code: "", quantity: 1 }]);
+    setShowImport(true);
+
+    try {
+      const [warehouseRes, skuRes] = await Promise.all([
+        api.get("/warehouses"),
+        api.get("/skus")
+      ]);
+
+      setWarehouses(
+        (Array.isArray(warehouseRes.data) ? warehouseRes.data : [])
+          .filter(item => String(item.status || "ACTIVE").toUpperCase() === "ACTIVE")
+      );
+      setSkus(
+        (Array.isArray(skuRes.data) ? skuRes.data : [])
+          .filter(item => String(item.status || "ACTIVE").toUpperCase() === "ACTIVE")
+      );
+    } catch (err) {
+      setImportError(
+        err.response?.data?.message ||
+        "Unable to load warehouse and SKU master data."
+      );
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
+  const updateImportField = (field, value) => {
+    setImportForm(current => ({ ...current, [field]: value }));
+  };
+
+  const updateLine = (id, field, value) => {
+    setLines(current =>
+      current.map(line => line.id === id ? { ...line, [field]: value } : line)
+    );
+  };
+
+  const addLine = () => {
+    setLines(current => [
+      ...current,
+      { id: Date.now() + current.length, sku_code: "", quantity: 1 }
+    ]);
+  };
+
+  const removeLine = id => {
+    setLines(current =>
+      current.length > 1 ? current.filter(line => line.id !== id) : current
+    );
+  };
+
+  const submitImport = async event => {
+    event.preventDefault();
+    setImportError("");
+    setImportSuccess("");
+
+    const payload = {
+      ...importForm,
+      lines: lines.map(line => ({
+        sku_code: line.sku_code,
+        quantity: Number(line.quantity)
+      }))
+    };
+
+    setImportLoading(true);
+
+    try {
+      const response = await api.post(
+        "/interfaces/inbound/erp-orders",
+        payload
+      );
+
+      const orderNumber =
+        response.data?.order?.order_number || importForm.order_number;
+
+      setShowImport(false);
+      setImportSuccess(
+        response.data?.message ||
+        `ERP order ${orderNumber} imported successfully.`
+      );
+      await load(1);
+    } catch (err) {
+      setImportError(
+        err.response?.data?.message ||
+        err.response?.data?.error ||
+        "ERP order import failed. Please review the details and try again."
+      );
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
   const totalMessages = summary?.totalMessages || 0;
   const enabledInterfaces = summary?.enabledInterfaces || 0;
   const statusCounts = summary?.statuses || [];
@@ -125,17 +247,27 @@ export default function InterfacesPage() {
           <h1>Interface Monitor</h1>
           <p>Monitor inbound and outbound data exchange between WareNex and external systems.</p>
         </div>
-        <button
-          className="secondary"
-          onClick={() => load(pagination.page)}
-          disabled={loading}
-        >
-          <RefreshCw size={15} />
-          {loading ? "Refreshing..." : "Refresh"}
-        </button>
+        <div className="actions">
+          <button
+            className="primary"
+            onClick={openImport}
+            disabled={importLoading}
+          >
+            <Plus size={15} /> Import ERP Order
+          </button>
+          <button
+            className="secondary"
+            onClick={() => load(pagination.page)}
+            disabled={loading}
+          >
+            <RefreshCw size={15} />
+            {loading ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
       </div>
 
       {error && <p className="error">{error}</p>}
+      {importSuccess && <p className="success">{importSuccess}</p>}
 
       <div className="stats-grid">
         <Metric
@@ -307,7 +439,7 @@ export default function InterfacesPage() {
                 )) : (
                   <tr>
                     <td colSpan="8" className="empty">
-                      No interface messages found. Messages will appear here when interface processing is implemented.
+                      No interface messages found. Submit an ERP order import to see message activity.
                     </td>
                   </tr>
                 )}
@@ -338,6 +470,196 @@ export default function InterfacesPage() {
           </div>
         </div>
       </div>
+
+      {showImport && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget && !importLoading) {
+              setShowImport(false);
+              setImportError("");
+            }
+          }}
+        >
+          <div className="modal">
+            <div className="modal-head">
+              <div>
+                <h3>Import ERP Order</h3>
+                <small className="muted">
+                  Simulate an inbound ERP order message into WareNex
+                </small>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setShowImport(false);
+                  setImportError("");
+                }}
+                disabled={importLoading}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {importError && <p className="error">{importError}</p>}
+
+            {importLoading && !warehouses.length && !skus.length ? (
+              <p className="muted">Loading warehouse and SKU master data...</p>
+            ) : (
+              <form onSubmit={submitImport}>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="erp-external-id">External order ID</label>
+                    <input
+                      id="erp-external-id"
+                      value={importForm.external_order_id}
+                      onChange={e => updateImportField("external_order_id", e.target.value)}
+                      maxLength={100}
+                      required
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="erp-order-number">WMS order number</label>
+                    <input
+                      id="erp-order-number"
+                      value={importForm.order_number}
+                      onChange={e => updateImportField("order_number", e.target.value)}
+                      maxLength={80}
+                      required
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="erp-customer">Customer name</label>
+                    <input
+                      id="erp-customer"
+                      value={importForm.customer_name}
+                      onChange={e => updateImportField("customer_name", e.target.value)}
+                      maxLength={120}
+                      required
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="erp-warehouse">Warehouse</label>
+                    <select
+                      id="erp-warehouse"
+                      value={importForm.warehouse_code}
+                      onChange={e => updateImportField("warehouse_code", e.target.value)}
+                      required
+                    >
+                      <option value="">Select warehouse</option>
+                      {warehouses.map(warehouse => (
+                        <option key={warehouse.id} value={warehouse.code}>
+                          {warehouse.code} — {warehouse.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field full-field">
+                    <label htmlFor="erp-notes">Order notes (optional)</label>
+                    <textarea
+                      id="erp-notes"
+                      value={importForm.notes}
+                      onChange={e => updateImportField("notes", e.target.value)}
+                      maxLength={500}
+                      rows={2}
+                    />
+                  </div>
+
+                  <div className="field full-field">
+                    <div className="panel-heading">
+                      <div>
+                        <h3>Order lines</h3>
+                        <p className="muted">Select SKUs and enter the ordered quantities.</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={addLine}
+                        disabled={importLoading}
+                      >
+                        <Plus size={14} /> Add line
+                      </button>
+                    </div>
+
+                    {lines.map((line, index) => (
+                      <div className="form-grid" key={line.id}>
+                        <div className="field">
+                          <label htmlFor={`erp-sku-${line.id}`}>SKU — Line {index + 1}</label>
+                          <select
+                            id={`erp-sku-${line.id}`}
+                            value={line.sku_code}
+                            onChange={e => updateLine(line.id, "sku_code", e.target.value)}
+                            required
+                          >
+                            <option value="">Select SKU</option>
+                            {skus.map(sku => (
+                              <option key={sku.id} value={sku.code}>
+                                {sku.code} — {sku.description}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="field">
+                          <label htmlFor={`erp-quantity-${line.id}`}>Quantity</label>
+                          <div className="actions">
+                            <input
+                              id={`erp-quantity-${line.id}`}
+                              type="number"
+                              min="1"
+                              max="1000000"
+                              step="1"
+                              value={line.quantity}
+                              onChange={e => updateLine(line.id, "quantity", e.target.value)}
+                              required
+                            />
+                            <button
+                              type="button"
+                              className="secondary"
+                              title="Remove line"
+                              aria-label={`Remove line ${index + 1}`}
+                              onClick={() => removeLine(line.id)}
+                              disabled={lines.length === 1}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setShowImport(false);
+                      setImportError("");
+                    }}
+                    disabled={importLoading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={importLoading || !warehouses.length || !skus.length}
+                  >
+                    {importLoading ? "Submitting..." : "Submit ERP Order"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {selected && (
         <div className="modal-backdrop" onMouseDown={e => {

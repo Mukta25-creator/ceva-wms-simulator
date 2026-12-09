@@ -328,5 +328,298 @@ export function registerPhase15Routes(app, db) {
     res.json({ logs });
   });
 
+
+  // --------------------------------------------------
+  // PHASE 15.3: SIMULATED INBOUND ERP ORDER IMPORT
+  // --------------------------------------------------
+
+  app.post("/api/interfaces/inbound/erp-orders", (req, res) => {
+    const payload = req.body && typeof req.body === "object"
+      ? req.body
+      : {};
+
+    const config = db.prepare(`
+      SELECT id, interface_key, name, is_enabled
+      FROM interface_configs
+      WHERE interface_key = 'ERP_ORDER_INBOUND'
+    `).get();
+
+    if (!config) {
+      return res.status(404).json({
+        message: "ERP Order Import interface is not configured"
+      });
+    }
+
+    if (!config.is_enabled) {
+      return res.status(409).json({
+        message: "ERP Order Import interface is disabled"
+      });
+    }
+
+    const externalId = String(payload.external_order_id ?? "").trim();
+    const orderNumber = String(payload.order_number ?? "").trim();
+    const customerName = String(payload.customer_name ?? "").trim();
+    const warehouseCode = String(payload.warehouse_code ?? "").trim();
+    const notes = String(payload.notes ?? "").trim();
+    const lines = payload.lines;
+
+    // Idempotency: never import the same external order twice.
+    if (externalId) {
+      const existing = db.prepare(`
+        SELECT id, message_key, status, response_json
+        FROM interface_messages
+        WHERE config_id = ?
+          AND external_reference = ?
+          AND status IN ('SUCCESS', 'PROCESSING', 'RECEIVED', 'QUEUED', 'RETRYING')
+        ORDER BY id DESC
+        LIMIT 1
+      `).get(config.id, externalId);
+
+      if (existing) {
+        return res.status(409).json({
+          message: "This ERP order has already been received",
+          duplicate: true,
+          existing_message: existing
+        });
+      }
+    }
+
+    let validationError = "";
+
+    if (!externalId || externalId.length > 100) {
+      validationError = "external_order_id is required and must be at most 100 characters";
+    } else if (!orderNumber || orderNumber.length > 80) {
+      validationError = "order_number is required and must be at most 80 characters";
+    } else if (!customerName || customerName.length > 120) {
+      validationError = "customer_name is required and must be at most 120 characters";
+    } else if (!warehouseCode || warehouseCode.length > 30) {
+      validationError = "A valid warehouse_code is required";
+    } else if (notes.length > 500) {
+      validationError = "notes must not exceed 500 characters";
+    } else if (!Array.isArray(lines) || lines.length === 0 || lines.length > 100) {
+      validationError = "Provide between 1 and 100 order lines";
+    }
+
+    const normalizedLines = [];
+
+    if (!validationError) {
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index] || {};
+        const skuCode = String(line.sku_code ?? "").trim();
+        const quantity = Number(line.quantity);
+
+        if (!skuCode || skuCode.length > 80) {
+          validationError = `Order line ${index + 1}: valid sku_code is required`;
+          break;
+        }
+
+        if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 1000000) {
+          validationError = `Order line ${index + 1}: quantity must be a positive whole number`;
+          break;
+        }
+
+        const sku = db.prepare(`
+          SELECT id, code
+          FROM skus
+          WHERE code = ? AND status = 'ACTIVE'
+        `).get(skuCode);
+
+        if (!sku) {
+          validationError = `Order line ${index + 1}: active SKU ${skuCode} was not found`;
+          break;
+        }
+
+        normalizedLines.push({
+          sku_id: sku.id,
+          sku_code: sku.code,
+          quantity
+        });
+      }
+    }
+
+    const warehouse = !validationError
+      ? db.prepare(`
+          SELECT id, code
+          FROM warehouses
+          WHERE code = ? AND status = 'ACTIVE'
+        `).get(warehouseCode)
+      : null;
+
+    if (!validationError && !warehouse) {
+      validationError = `Active warehouse ${warehouseCode} was not found`;
+    }
+
+    const messageKey = `ERP-IN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const safePayload = JSON.stringify(payload);
+
+    // Capture invalid messages for investigation instead of silently discarding them.
+    if (validationError) {
+      const recordFailure = db.transaction(() => {
+        const result = db.prepare(`
+          INSERT INTO interface_messages (
+            message_key, config_id, direction, message_type,
+            external_reference, status, payload_json,
+            attempts, max_attempts, error_message, processed_at
+          )
+          VALUES (?, ?, 'INBOUND', 'ERP_ORDER', ?, 'FAILED', ?, 1, 3, ?, CURRENT_TIMESTAMP)
+        `).run(
+          messageKey,
+          config.id,
+          externalId,
+          safePayload,
+          validationError
+        );
+
+        db.prepare(`
+          INSERT INTO interface_logs (message_id, log_level, action, details)
+          VALUES (?, 'ERROR', 'VALIDATION_FAILED', ?)
+        `).run(result.lastInsertRowid, validationError);
+
+        return Number(result.lastInsertRowid);
+      });
+
+      const messageId = recordFailure();
+
+      return res.status(422).json({
+        message: "ERP order validation failed",
+        interface_message_id: messageId,
+        message_key: messageKey,
+        status: "FAILED",
+        error: validationError
+      });
+    }
+
+    try {
+      const importOrder = db.transaction(() => {
+        const messageResult = db.prepare(`
+          INSERT INTO interface_messages (
+            message_key, config_id, direction, message_type,
+            external_reference, status, payload_json,
+            attempts, max_attempts
+          )
+          VALUES (?, ?, 'INBOUND', 'ERP_ORDER', ?, 'PROCESSING', ?, 1, 3)
+        `).run(
+          messageKey,
+          config.id,
+          externalId,
+          safePayload
+        );
+
+        const messageId = Number(messageResult.lastInsertRowid);
+
+        const addLog = db.prepare(`
+          INSERT INTO interface_logs (
+            message_id, log_level, action, details
+          )
+          VALUES (?, ?, ?, ?)
+        `);
+
+        addLog.run(messageId, "INFO", "MESSAGE_RECEIVED", "Inbound ERP order received");
+        addLog.run(messageId, "INFO", "VALIDATION_SUCCESS", "Warehouse and all SKU references validated");
+
+        const orderResult = db.prepare(`
+          INSERT INTO orders (
+            order_number, customer_name, warehouse_id, status, notes
+          )
+          VALUES (?, ?, ?, 'CREATED', ?)
+        `).run(
+          orderNumber,
+          customerName,
+          warehouse.id,
+          notes
+        );
+
+        const orderId = Number(orderResult.lastInsertRowid);
+
+        const insertLine = db.prepare(`
+          INSERT INTO order_lines (order_id, sku_id, ordered_qty)
+          VALUES (?, ?, ?)
+        `);
+
+        for (const line of normalizedLines) {
+          insertLine.run(orderId, line.sku_id, line.quantity);
+        }
+
+        const response = {
+          order_id: orderId,
+          order_number: orderNumber,
+          external_order_id: externalId,
+          warehouse_code: warehouse.code,
+          imported_lines: normalizedLines.length,
+          status: "CREATED"
+        };
+
+        db.prepare(`
+          UPDATE interface_messages
+          SET status = 'SUCCESS',
+              response_json = ?,
+              processed_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP,
+              error_message = NULL
+          WHERE id = ?
+        `).run(JSON.stringify(response), messageId);
+
+        addLog.run(messageId, "INFO", "ORDER_CREATED", `WareNex order ${orderNumber} created`);
+        addLog.run(messageId, "INFO", "PROCESSING_SUCCESS", "ERP order imported successfully");
+
+        return { messageId, response };
+      });
+
+      const result = importOrder();
+
+      return res.status(201).json({
+        message: "ERP order imported successfully",
+        interface_message_id: result.messageId,
+        message_key: messageKey,
+        status: "SUCCESS",
+        order: result.response
+      });
+    } catch (error) {
+      // The order transaction has rolled back. Record the failed interface message.
+      try {
+        const recordFailure = db.transaction(() => {
+          const result = db.prepare(`
+            INSERT INTO interface_messages (
+              message_key, config_id, direction, message_type,
+              external_reference, status, payload_json,
+              attempts, max_attempts, error_message, processed_at
+            )
+            VALUES (?, ?, 'INBOUND', 'ERP_ORDER', ?, 'FAILED', ?, 1, 3, ?, CURRENT_TIMESTAMP)
+          `).run(
+            messageKey,
+            config.id,
+            externalId,
+            safePayload,
+            "Order import failed. Check message logs."
+          );
+
+          db.prepare(`
+            INSERT INTO interface_logs (message_id, log_level, action, details)
+            VALUES (?, 'ERROR', 'PROCESSING_FAILED', ?)
+          `).run(
+            result.lastInsertRowid,
+            String(error.message || "Unknown database error").slice(0, 500)
+          );
+
+          return Number(result.lastInsertRowid);
+        });
+
+        const messageId = recordFailure();
+
+        return res.status(500).json({
+          message: "ERP order import failed",
+          interface_message_id: messageId,
+          message_key: messageKey,
+          status: "FAILED"
+        });
+      } catch (loggingError) {
+        console.error("Phase 15 inbound failure logging error:", loggingError);
+        return res.status(500).json({
+          message: "ERP order import failed and the interface failure could not be recorded"
+        });
+      }
+    }
+  });
+
   console.log("Phase 15.1 interface database and monitoring APIs registered successfully");
 }
