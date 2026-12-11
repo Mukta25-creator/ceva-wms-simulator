@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Network, ArrowDownToLine, ArrowUpFromLine, CheckCircle2, XCircle, Eye, X, Plus, Trash2 } from "lucide-react";
+import { RefreshCw, Network, ArrowDownToLine, ArrowUpFromLine, CheckCircle2, XCircle, Eye, X, Plus, Trash2, RotateCcw } from "lucide-react";
 import api from "./api.js";
 
 const fmt = value => Number(value || 0).toLocaleString();
@@ -42,6 +42,9 @@ export default function InterfacesPage() {
   const [selected, setSelected] = useState(null);
   const [logs, setLogs] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [retryLoading, setRetryLoading] = useState(false);
+  const [retryError, setRetryError] = useState("");
+  const [retrySuccess, setRetrySuccess] = useState("");
 
   const [showImport, setShowImport] = useState(false);
   const [warehouses, setWarehouses] = useState([]);
@@ -49,6 +52,17 @@ export default function InterfacesPage() {
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState("");
   const [importSuccess, setImportSuccess] = useState("");
+
+  // Phase 15.5: outbound ERP inventory
+  const [showSnapshot, setShowSnapshot] = useState(false);
+  const [snapshotWarehouse, setSnapshotWarehouse] = useState("");
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState("");
+  const [dispatchLoading, setDispatchLoading] = useState(false);
+  const [dispatchError, setDispatchError] = useState("");
+  const [dispatchSuccess, setDispatchSuccess] = useState("");
+  const [simulateFailure, setSimulateFailure] = useState(false);
+
   const [importForm, setImportForm] = useState({
     external_order_id: "",
     order_number: "",
@@ -117,6 +131,54 @@ export default function InterfacesPage() {
       );
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const retryMessage = async () => {
+    if (!selected?.id || selected.status !== "FAILED") return;
+
+    const eligible =
+      selected.direction === "INBOUND" &&
+      selected.message_type === "ERP_ORDER" &&
+      Number(selected.attempts) < Number(selected.max_attempts);
+
+    if (!eligible) return;
+
+    const confirmed = window.confirm(
+      `Retry ERP message ${selected.message_key}? This will revalidate the saved payload.`
+    );
+
+    if (!confirmed) return;
+
+    const messageId = selected.id;
+    setRetryLoading(true);
+    setRetryError("");
+    setRetrySuccess("");
+
+    try {
+      const response = await api.post(`/interfaces/messages/${messageId}/retry`);
+      const successMessage =
+        response.data?.message || "Message retry completed.";
+
+      await load(pagination.page);
+      await openDetails({ id: messageId });
+      setRetrySuccess(successMessage);
+    } catch (err) {
+      const errorMessage =
+        err.response?.data?.error ||
+        err.response?.data?.message ||
+        "Retry failed. Review the message logs.";
+
+      setRetryError(errorMessage);
+
+      try {
+        await load(pagination.page);
+        await openDetails({ id: messageId });
+      } catch {
+        // Keep the original retry error visible.
+      }
+    } finally {
+      setRetryLoading(false);
     }
   };
 
@@ -230,6 +292,120 @@ export default function InterfacesPage() {
     }
   };
 
+  // Phase 15.5: open the outbound snapshot dialog.
+  const openSnapshot = async () => {
+    setSnapshotError("");
+    setSnapshotWarehouse("");
+    setSnapshotLoading(true);
+    setShowSnapshot(true);
+
+    try {
+      const response = await api.get("/warehouses");
+      const activeWarehouses = (
+        Array.isArray(response.data) ? response.data : []
+      ).filter(
+        item => String(item.status || "ACTIVE").toUpperCase() === "ACTIVE"
+      );
+
+      setWarehouses(activeWarehouses);
+
+      if (!activeWarehouses.length) {
+        setSnapshotError("No active warehouses are available.");
+      }
+    } catch (err) {
+      setSnapshotError(
+        err.response?.data?.message ||
+        "Unable to load active warehouses."
+      );
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
+
+  const generateSnapshot = async event => {
+    event.preventDefault();
+    setSnapshotError("");
+    setSnapshotLoading(true);
+
+    try {
+      const response = await api.post(
+        "/interfaces/outbound/erp-inventory",
+        { warehouse_code: snapshotWarehouse }
+      );
+
+      const messageId = response.data?.interface_message_id;
+
+      setShowSnapshot(false);
+      setImportSuccess(
+        response.data?.message ||
+        "Inventory snapshot generated and queued."
+      );
+
+      await load(1);
+
+      if (messageId) {
+        await openDetails({ id: messageId });
+      }
+    } catch (err) {
+      setSnapshotError(
+        err.response?.data?.message ||
+        "Unable to generate the inventory snapshot."
+      );
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
+
+  // Phase 15.5: send a queued snapshot to the local ERP simulator.
+  const sendInventorySnapshot = async () => {
+    if (
+      !selected?.id ||
+      selected.status !== "QUEUED" ||
+      selected.direction !== "OUTBOUND" ||
+      selected.message_type !== "ERP_INVENTORY"
+    ) return;
+
+    const messageId = selected.id;
+    const confirmed = window.confirm(
+      `Send inventory snapshot ${selected.message_key} to the ERP simulator?`
+    );
+
+    if (!confirmed) return;
+
+    setDispatchLoading(true);
+    setDispatchError("");
+    setDispatchSuccess("");
+
+    try {
+      const response = await api.post(
+        `/interfaces/messages/${messageId}/send`,
+        { simulate_failure: simulateFailure }
+      );
+
+      setDispatchSuccess(
+        response.data?.message || "Inventory snapshot dispatched."
+      );
+      await load(pagination.page);
+      await openDetails({ id: messageId });
+    } catch (err) {
+      const message =
+        err.response?.data?.message ||
+        "Unable to dispatch the inventory snapshot.";
+
+      // A simulated ERP rejection is an expected test result.
+      try {
+        await load(pagination.page);
+        await openDetails({ id: messageId });
+      } catch {
+        // Preserve the original dispatch error.
+      }
+
+      setDispatchError(message);
+    } finally {
+      setDispatchLoading(false);
+    }
+  };
+
   const totalMessages = summary?.totalMessages || 0;
   const enabledInterfaces = summary?.enabledInterfaces || 0;
   const statusCounts = summary?.statuses || [];
@@ -254,6 +430,13 @@ export default function InterfacesPage() {
             disabled={importLoading}
           >
             <Plus size={15} /> Import ERP Order
+          </button>
+          <button
+            className="secondary"
+            onClick={openSnapshot}
+            disabled={snapshotLoading}
+          >
+            <ArrowUpFromLine size={15} /> Generate Inventory Snapshot
           </button>
           <button
             className="secondary"
@@ -661,6 +844,92 @@ export default function InterfacesPage() {
         </div>
       )}
 
+      {showSnapshot && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget && !snapshotLoading) {
+              setShowSnapshot(false);
+              setSnapshotError("");
+            }
+          }}
+        >
+          <div className="modal">
+            <div className="modal-head">
+              <div>
+                <h3>Generate ERP Inventory Snapshot</h3>
+                <small className="muted">
+                  Create an outbound inventory message for the ERP simulator
+                </small>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setShowSnapshot(false);
+                  setSnapshotError("");
+                }}
+                disabled={snapshotLoading}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {snapshotError && <p className="error">{snapshotError}</p>}
+
+            {snapshotLoading && !warehouses.length ? (
+              <p className="muted">Loading active warehouses...</p>
+            ) : (
+              <form onSubmit={generateSnapshot}>
+                <div className="field">
+                  <label htmlFor="snapshot-warehouse">Warehouse scope</label>
+                  <select
+                    id="snapshot-warehouse"
+                    value={snapshotWarehouse}
+                    onChange={e => setSnapshotWarehouse(e.target.value)}
+                    disabled={snapshotLoading}
+                  >
+                    <option value="">All active warehouses</option>
+                    {warehouses.map(warehouse => (
+                      <option key={warehouse.id} value={warehouse.code}>
+                        {warehouse.code} — {warehouse.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <p className="muted">
+                  The snapshot contains physical, allocated, available and
+                  non-available stock totals. Generating it does not change
+                  WareNex inventory.
+                </p>
+
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setShowSnapshot(false);
+                      setSnapshotError("");
+                    }}
+                    disabled={snapshotLoading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={snapshotLoading || !warehouses.length}
+                  >
+                    {snapshotLoading ? "Generating..." : "Generate Snapshot"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
       {selected && (
         <div className="modal-backdrop" onMouseDown={e => {
           if (e.target === e.currentTarget) closeDetails();
@@ -745,6 +1014,66 @@ export default function InterfacesPage() {
                 </div>
               </div>
             )}
+
+            {(retryError || retrySuccess) && (
+              <div className="form-actions">
+                {retryError && <p className="error">{retryError}</p>}
+                {retrySuccess && <p className="muted">{retrySuccess}</p>}
+              </div>
+            )}
+
+            {!detailLoading &&
+              selected.status === "QUEUED" &&
+              selected.direction === "OUTBOUND" &&
+              selected.message_type === "ERP_INVENTORY" && (
+                <div className="form-actions">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={simulateFailure}
+                      onChange={e => setSimulateFailure(e.target.checked)}
+                      disabled={dispatchLoading}
+                    />
+                    {" "}Simulate ERP rejection (testing only)
+                  </label>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={sendInventorySnapshot}
+                    disabled={dispatchLoading}
+                  >
+                    <ArrowUpFromLine size={15} />
+                    {dispatchLoading ? "Sending..." : "Send to ERP Simulator"}
+                  </button>
+                </div>
+              )}
+
+            {(dispatchError || dispatchSuccess) && (
+              <div className="form-actions">
+                {dispatchError && <p className="error">{dispatchError}</p>}
+                {dispatchSuccess && <p className="success">{dispatchSuccess}</p>}
+              </div>
+            )}
+
+            {!detailLoading &&
+              selected.status === "FAILED" &&
+              selected.direction === "INBOUND" &&
+              selected.message_type === "ERP_ORDER" && (
+                <div className="form-actions">
+                  {Number(selected.attempts) >= Number(selected.max_attempts) ? (
+                    <p className="muted">Maximum retry attempts reached.</p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={retryMessage}
+                      disabled={retryLoading}
+                    >
+                      <RotateCcw size={15} />
+                      {retryLoading ? "Retrying..." : "Retry message"}
+                    </button>
+                  )}
+                </div>
+              )}
           </div>
         </div>
       )}
